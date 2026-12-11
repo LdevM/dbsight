@@ -13,9 +13,9 @@ in one interactive page generated from a single command.
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Databases](https://img.shields.io/badge/tested%20on-PostgreSQL%20%C2%B7%20MySQL%20%C2%B7%20SQLite-success)
 
-[Português](https://github.com/LdevM/dbsight/blob/main/README.pt-BR.md) · [Quick start](#quick-start) · [What it checks](#what-dbsight-checks) · [Contributing](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md)
+**[▶ Live demo](https://ldevm.github.io/dbsight/)** · [Português](https://github.com/LdevM/dbsight/blob/main/README.pt-BR.md) · [Quick start](#quick-start) · [What it checks](#what-dbsight-checks) · [Contributing](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md)
 
-<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/overview.png" alt="dbsight showing an e-commerce database as a graph, with orphan tables highlighted in red and a list of issues in the sidebar" width="100%">
+<a href="https://ldevm.github.io/dbsight/"><img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/overview.png" alt="dbsight showing an e-commerce database as a graph, with orphan tables highlighted in red and a list of issues in the sidebar" width="100%"></a>
 
 </div>
 
@@ -49,6 +49,8 @@ Every finding comes with an explanation and, when possible, the SQL to fix it.
 - 🗄️ **Any database SQLAlchemy supports**: tested in CI on PostgreSQL, MySQL and SQLite; SQL Server, Oracle, MariaDB and others should work through their SQLAlchemy dialects (reports welcome!).
 
 ## Quick start
+
+Just looking? Open the **[live demo](https://ldevm.github.io/dbsight/)**: the page `dbsight demo` generates, in your browser, nothing to install.
 
 ```bash
 pipx install dbsight          # or: pip install dbsight

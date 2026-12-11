@@ -13,9 +13,9 @@ numa página interativa gerada com um único comando.
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Bancos](https://img.shields.io/badge/testado%20em-PostgreSQL%20%C2%B7%20MySQL%20%C2%B7%20SQLite-success)
 
-[English](https://github.com/LdevM/dbsight/blob/main/README.md) · [Começo rápido](#começo-rápido) · [O que é verificado](#o-que-o-dbsight-verifica) · [Como contribuir](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md)
+**[▶ Demo online](https://ldevm.github.io/dbsight/)** · [English](https://github.com/LdevM/dbsight/blob/main/README.md) · [Começo rápido](#começo-rápido) · [O que é verificado](#o-que-o-dbsight-verifica) · [Como contribuir](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md)
 
-<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/overview.png" alt="dbsight mostrando um banco de e-commerce como grafo, com tabelas órfãs em vermelho e a lista de problemas na lateral" width="100%">
+<a href="https://ldevm.github.io/dbsight/"><img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/overview.png" alt="dbsight mostrando um banco de e-commerce como grafo, com tabelas órfãs em vermelho e a lista de problemas na lateral" width="100%"></a>
 
 </div>
 
@@ -50,6 +50,8 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 - 🗄️ **Qualquer banco suportado pelo SQLAlchemy**: testado no CI com PostgreSQL, MySQL e SQLite; SQL Server, Oracle, MariaDB e outros devem funcionar pelos seus dialetos do SQLAlchemy (relatos são bem-vindos!).
 
 ## Começo rápido
+
+Só quer dar uma olhada? Abra a **[demo online](https://ldevm.github.io/dbsight/)**: a página que o `dbsight demo` gera, direto no navegador, sem instalar nada.
 
 ```bash
 pipx install dbsight          # ou: pip install dbsight

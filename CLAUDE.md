@@ -49,5 +49,6 @@ Rules and renderers never touch the database, so test them with hand-made `Schem
 2. Move the CHANGELOG `[Unreleased]` items under `## [X.Y.Z] - YYYY-MM-DD`.
 3. After CI is green: `gh release create vX.Y.Z --title "dbsight X.Y.Z" --notes "<that CHANGELOG section>"`.
 
+`pages.yml` rebuilds the live demo (https://ldevm.github.io/dbsight/) on every release (or run it by hand).
 `release.yml` publishes to PyPI via Trusted Publishing (owner LdevM, repo dbsight, workflow
 `release.yml`, environment `pypi`) and fails if the tag doesn't match `__version__`.
