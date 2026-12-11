@@ -14,6 +14,7 @@ renames would be wrong too often.
 from __future__ import annotations
 
 import copy
+import difflib
 import fnmatch
 import re
 from collections.abc import Iterable
@@ -21,19 +22,21 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .analysis import SEVERITIES, Finding, Report, analyze
-from .model import Column, ForeignKey, Index, Schema, Table
+from .model import Column, ForeignKey, Index, Schema, Table, View
 
 # Rules whose findings follow traffic and row counts, not the schema. They only
 # take part in a diff when statistics are kept (``with_stats=True``).
-STATS_RULES = ("unused-index", "unread-table", "empty-table")
+STATS_RULES = ("unused-index", "unread-table", "unread-materialized-view", "empty-table")
+VIEW_OBJECTS = ("view", "materialized view")
 
 
 @dataclass
 class Change:
     kind: str  # "added", "removed" or "changed"
-    object: str  # "table", "column", "primary key", "foreign key" or "index"
-    table: str
-    name: str | None  # column, constraint or index name (None for tables and primary keys)
+    # "table", "column", "primary key", "foreign key", "index", "view" or "materialized view"
+    object: str
+    table: str  # the table id, or the view id for view changes
+    name: str | None  # column, constraint or index name (None for tables, views and primary keys)
     detail: str  # human-readable description of the object or of what changed
     before: Any = None
     after: Any = None
@@ -52,9 +55,12 @@ class SchemaDiff:
 
     def tables(self, kind: str) -> list[str]:
         if kind == "changed":
-            touched = {c.table for c in self.changes if c.object != "table"}
+            touched = {c.table for c in self.changes if c.object not in ("table", *VIEW_OBJECTS)}
             return sorted(touched)
         return sorted(c.table for c in self.changes if c.object == "table" and c.kind == kind)
+
+    def views(self, kind: str) -> list[str]:
+        return sorted(c.table for c in self.changes if c.object in VIEW_OBJECTS and c.kind == kind)
 
     def summary(self) -> dict:
         by_sev = {s: 0 for s in SEVERITIES}
@@ -64,6 +70,9 @@ class SchemaDiff:
             "tables_added": len(self.tables("added")),
             "tables_removed": len(self.tables("removed")),
             "tables_changed": len(self.tables("changed")),
+            "views_added": len(self.views("added")),
+            "views_removed": len(self.views("removed")),
+            "views_changed": len(self.views("changed")),
             "changes": len(self.changes),
             "new_findings": len(self.new_findings),
             "new_findings_by_severity": by_sev,
@@ -101,17 +110,29 @@ def strip_stats(schema: Schema) -> Schema:
         t.row_count = t.activity = t.reads = t.total_bytes = t.index_bytes = None
         for ix in t.indexes:
             ix.scans = ix.size_bytes = None
+    for v in s.views:
+        v.row_count = v.reads = v.total_bytes = v.index_bytes = None
+        for ix in v.indexes:
+            ix.scans = ix.size_bytes = None
+    return s
+
+
+def without_views(schema: Schema) -> Schema:
+    """A copy of ``schema`` as if it had been read with ``--no-views``."""
+    s = copy.copy(schema)
+    s.views, s.views_included = [], False
     return s
 
 
 def exclude_tables(schema: Schema, patterns: Iterable[str]) -> Schema:
-    """Drop tables whose name matches one of the globs (as ``--exclude`` does when
-    introspecting), so a snapshot and a live database are filtered the same way."""
+    """Drop tables and views whose name matches one of the globs (as ``--exclude`` does
+    when introspecting), so a snapshot and a live database are filtered the same way."""
     patterns = list(patterns)
     if not patterns:
         return schema
     s = copy.copy(schema)
     s.tables = [t for t in schema.tables if not any(fnmatch.fnmatch(t.name, p) for p in patterns)]
+    s.views = [v for v in schema.views if not any(fnmatch.fnmatch(v.name, p) for p in patterns)]
     return s
 
 
@@ -285,8 +306,47 @@ def _ix_dict(ix: Index) -> dict:
     return d
 
 
+def _view_summary(v: View) -> str:
+    n = len(v.columns)
+    out = f"{n} {'column' if n == 1 else 'columns'}"
+    if v.depends_on:
+        out += f", reads {', '.join(v.depends_on)}"
+    return out
+
+
+def definition_diff(before: str | None, after: str | None) -> list[str]:
+    """Unified diff lines between two view definitions."""
+    return list(difflib.unified_diff((before or "").splitlines(), (after or "").splitlines(),
+                                     "before", "after", lineterm="", n=1))[2:]
+
+
+def diff_views(old: Schema, new: Schema) -> list[Change]:
+    """Views added, removed, or whose definition or kind changed. Definitions are
+    compared with whitespace normalized; column changes follow from the definition."""
+    old_v = {v.id: v for v in old.views}
+    new_v = {v.id: v for v in new.views}
+    changes: list[Change] = []
+    for vid in sorted(old_v.keys() | new_v.keys()):
+        a, b = old_v.get(vid), new_v.get(vid)
+        if a is None:
+            changes.append(Change("added", b.kind, vid, None, _view_summary(b), after=b.definition))
+        elif b is None:
+            changes.append(Change("removed", a.kind, vid, None, _view_summary(a), before=a.definition))
+        else:
+            what = []
+            if a.materialized != b.materialized:
+                what.append(f"{a.kind} → {b.kind}")
+            if _ws(a.definition) != _ws(b.definition):
+                what.append("definition changed")
+            if what:
+                changes.append(Change("changed", b.kind, vid, None, "; ".join(what),
+                                      before=a.definition, after=b.definition))
+    return changes
+
+
 def diff_schemas(old: Schema, new: Schema) -> list[Change]:
-    """Structural changes from ``old`` to ``new``, grouped by table (sorted by id)."""
+    """Structural changes from ``old`` to ``new``, grouped by table (sorted by id),
+    then view changes when both sides were read with views."""
     old_t = {t.id: t for t in old.tables}
     new_t = {t.id: t for t in new.tables}
     changes: list[Change] = []
@@ -298,6 +358,8 @@ def diff_schemas(old: Schema, new: Schema) -> list[Change]:
             changes.append(Change("removed", "table", tid, None, _table_summary(a)))
         else:
             changes.extend(_table_changes(a, b))
+    if old.views_included and new.views_included:
+        changes.extend(diff_views(old, new))
     return changes
 
 
@@ -351,12 +413,19 @@ def diff(old: Schema, new: Schema, ignore: Iterable[str] = (), with_stats: bool 
     CI database would otherwise make every new table look empty and unused.
     """
     ignore = set(ignore)
+    notes = []
+    if old.views_included != new.views_included:
+        side = "old" if not old.views_included else "new"
+        notes.append(f"views were not compared: the {side} schema has no view information "
+                     "(a snapshot from an older dbsight, or read with --no-views)")
+        # Views change findings too (a table a view reads isn't an orphan): leave them
+        # out of both sides, or the diff would report findings resolved by nothing.
+        old, new = without_views(old), without_views(new)
     if not with_stats:
         old, new = strip_stats(old), strip_stats(new)
         ignore |= set(STATS_RULES)
     old_report, new_report = analyze(old, ignore=ignore), analyze(new, ignore=ignore)
     added, resolved = diff_findings(old_report.findings, new_report.findings)
-    notes = []
     if old.dialect != new.dialect:
         notes.append(f"comparing {old.dialect} with {new.dialect}: column types and defaults are "
                      "written differently by each database, so many columns will show as changed")

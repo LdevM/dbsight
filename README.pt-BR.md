@@ -38,7 +38,8 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 
 - 🕸️ **Grafo interativo**: zoom, busca, filtros e vários layouts. Clique numa tabela para ver colunas, índices, relações e problemas.
 - 📏 **Tamanho em disco**: tamanho das tabelas e dos índices nos detalhes, nós dimensionados pelo tamanho em disco se quiser, e problemas que dizem quanto espaço a correção libera.
-- 🔍 **13 regras de análise** focadas em performance e integridade ([lista completa](#o-que-o-dbsight-verifica)).
+- 🔍 **14 regras de análise** focadas em performance e integridade ([lista completa](#o-que-o-dbsight-verifica)).
+- 🪟 **Views e materialized views** como nós próprios, ligadas às tabelas e views que leem (pelo catálogo do banco, nunca no chute), com a definição SQL nos detalhes.
 - 🧠 **Relações inferidas**: encontra colunas `<coisa>_id` que apontam para uma tabela `<coisas>` sem FK, e desenha como linha tracejada.
 - 📄 **Um único arquivo HTML autocontido**: funciona offline, sem servidor, fácil de anexar num ticket ou PR.
 - 🤖 **Pronto para CI**: `dbsight report --fail-on high` quebra o build quando alguém cria uma tabela sem chave primária.
@@ -94,17 +95,18 @@ dbsight html --open
 | `dbsight html [URL]` | Gera o grafo interativo (`dbsight.html` por padrão). `--open` abre no navegador. |
 | `dbsight report [URL]` | Mostra os achados. `-v` explica cada um e mostra o SQL da correção. `-f markdown\|json` para outros formatos. `--fail-on SEVERIDADE` sai com código 1 se houver achado dessa severidade ou pior. |
 | `dbsight export [URL]` | `-f mermaid` (diagrama ER), `dot` (Graphviz), `json` (relatório completo) ou `schema` (snapshot para analisar depois, sem conexão). |
-| `dbsight diff ANTES [DEPOIS]` | Compara dois schemas (snapshot, URL ou arquivo SQLite, em qualquer combinação; `DEPOIS` usa `$DATABASE_URL` por padrão): tabelas, colunas, chaves primárias, foreign keys e índices adicionados, removidos ou alterados, mais os achados que a mudança trouxe ou resolveu. `-f markdown\|json`, `-v` e `--fail-on SEVERIDADE` (só achados *novos* contam). Veja [Revisando migrations](#revisando-migrations-diff-de-schema). |
+| `dbsight diff ANTES [DEPOIS]` | Compara dois schemas (snapshot, URL ou arquivo SQLite, em qualquer combinação; `DEPOIS` usa `$DATABASE_URL` por padrão): tabelas, colunas, chaves primárias, foreign keys, índices e views adicionados, removidos ou alterados, mais os achados que a mudança trouxe ou resolveu. `-f markdown\|json`, `-v` e `--fail-on SEVERIDADE` (só achados *novos* contam). Veja [Revisando migrations](#revisando-migrations-diff-de-schema). |
 | `dbsight demo` | Cria um banco de exemplo com problemas plantados e abre o grafo dele. |
 
-Opções comuns a `html`, `report` e `export` (`diff` também aceita `-s`, `-x` e `--ignore`):
+Opções comuns a `html`, `report` e `export` (`diff` também aceita `-s`, `-x`, `--ignore` e `--no-views`):
 
 | Opção | Descrição |
 |---|---|
 | `-s, --schema NOME` | Schema(s) a ler. Pode repetir. Padrão: o schema padrão da conexão (ex.: `public`). |
-| `-x, --exclude GLOB` | Ignora tabelas pelo nome, ex.: `-x 'django_*' -x 'tmp_*'`. Pode repetir. |
+| `-x, --exclude GLOB` | Ignora tabelas e views pelo nome, ex.: `-x 'django_*' -x 'tmp_*'`. Pode repetir. |
 | `--ignore REGRA` | Não reporta uma regra, ex.: `--ignore hub-table`. Pode repetir. |
 | `--no-stats` | Não coleta a contagem de linhas, os contadores de uso nem o tamanho em disco. |
+| `--no-views` | Deixa views e materialized views de fora (elas são lidas por padrão). |
 
 ### Exemplos
 
@@ -124,6 +126,9 @@ dbsight export app.db -f mermaid --no-columns > docs/schema.mmd
 
 # Graphviz
 dbsight export app.db -f dot | dot -Tsvg -o schema.svg
+
+# Só as tabelas, sem views e materialized views
+dbsight html "$DATABASE_URL" --no-views
 
 # O que esta migration mudou? (snapshot antes, banco depois)
 dbsight export "$DATABASE_URL" -f schema -o antes.json
@@ -145,12 +150,25 @@ colunas apontam para `users` e `products`:
 
 <img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/inferred-relations.png" alt="A tabela wishlists ligada a users e products por linhas tracejadas, com sugestões para criar as chaves estrangeiras que faltam" width="100%">
 
+Os hexágonos roxos são **views** (borda dupla indica **materialized view**), e as setas roxas
+pontilhadas apontam para o que cada uma lê: tabelas e outras views. Os detalhes mostram a definição
+SQL da view, o que ela lê e quais views a leem; os detalhes de uma tabela também listam as views que
+a leem. Materialized views mostram ainda índices, linhas, tamanho em disco e leituras (PostgreSQL).
+
+<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/views.png" alt="A view top_customers selecionada: ela lê a view order_totals, que lê orders, order_items e users; o painel de detalhes mostra a definição SQL" width="100%">
+
+As dependências vêm do catálogo do próprio banco: `pg_depend` no PostgreSQL e
+`information_schema.VIEW_TABLE_USAGE` no MySQL 8.0.13+. O SQLite não tem esse catálogo, então o
+dbsight compila cada view numa cópia do schema em memória e pergunta ao SQLite quais tabelas ela lê.
+Só as dependências diretas são desenhadas: uma view sobre outra view aponta para essa view, não para
+as tabelas dela.
+
 O que dá para fazer nele:
 
 - **Buscar** com <kbd>/</kbd> e fechar painéis com <kbd>Esc</kbd>.
 - **Layouts**: por força (padrão, agrupa os clusters), hierarquia, por número de conexões e grade.
 - **Tamanho dos nós**: por conexões (padrão), tamanho em disco ou número de linhas (os dois em escala logarítmica, para uma tabela enorme não achatar as outras).
-- **Filtros**: mostrar/esconder relações inferidas e tabelas órfãs, ou só tabelas com problemas.
+- **Filtros**: mostrar/esconder relações inferidas, tabelas órfãs e views, ou só tabelas com problemas.
 - **Clicar num problema** na lateral destaca todas as tabelas envolvidas.
 - **Links diretos**: `dbsight.html#table=orders` abre com `orders` selecionada. Útil em tickets.
 - **Exportar PNG** do grafo inteiro.
@@ -164,7 +182,7 @@ O que dá para fazer nele:
 | Regra | Severidade | O que significa | Correção sugerida |
 |---|---|---|---|
 | `no-primary-key` | 🔴 alta | Tabela sem chave primária. Duplicatas, updates não confiáveis, quebra replicação lógica e ORMs. | `ADD PRIMARY KEY` |
-| `orphan-table` | 🔴 alta → 🟡 baixa | Nenhuma FK entrando ou saindo. **Alta** se também está vazia (provavelmente morta), **média** se tem dados ou está vazia mas em uso (no PostgreSQL o dbsight lê `pg_stat_user_tables`, então uma tabela de fila não é chamada de morta), **baixa** se as colunas sugerem relações (veja `inferred-relation`). | `DROP TABLE` (vazias e sem uso), depois de conferir |
+| `orphan-table` | 🔴 alta → 🟡 baixa | Nenhuma FK entrando ou saindo, e nenhuma view a lê. **Alta** se também está vazia (provavelmente morta), **média** se tem dados ou está vazia mas em uso (no PostgreSQL o dbsight lê `pg_stat_user_tables`, então uma tabela de fila não é chamada de morta), **baixa** se as colunas sugerem relações (veja `inferred-relation`). | `DROP TABLE` (vazias e sem uso), depois de conferir |
 | `fk-without-index` | 🟠 média (🟡 baixa abaixo de 1.000 linhas) | Colunas da FK sem índice: JOIN lento e varredura completa a cada `DELETE` na tabela pai. Índices parciais só contam quando apenas excluem `NULL`. | `CREATE INDEX` |
 | `inferred-relation` | 🟠 média | `user_id` aponta para `users` pelo nome, mas não existe constraint. Registros órfãos se acumulam em silêncio. | `ADD CONSTRAINT ... FOREIGN KEY` |
 | `fk-type-mismatch` | 🟠 média | Os dois lados da relação têm tipos diferentes (`INTEGER` → `BIGINT`, `VARCHAR` → `BIGINT`). Cast implícito, índice não usado, overflow. | `ALTER COLUMN ... TYPE` |
@@ -172,10 +190,15 @@ O que dá para fazer nele:
 | `unused-index` | 🟡 baixa | PostgreSQL: índice que nunca foi usado desde o último reset das estatísticas, numa tabela que é lida. Índices de constraints, o único índice de uma foreign key e os redundantes são ignorados, e nada é reportado enquanto os contadores têm menos de 7 dias. Réplicas de leitura têm contadores próprios: confira-as antes. Diz quanto espaço removê-lo libera. | `DROP INDEX CONCURRENTLY` |
 | `circular-dependency` | 🟡 baixa | Tabelas que se referenciam em ciclo; insert, delete e restore exigem cuidado. | — |
 | `unread-table` | 🟡 baixa / 🔵 info | PostgreSQL: tabela nunca lida desde o último reset das estatísticas. **Baixa** se tem linhas que ninguém lê nem escreve, **info** se só recebe escritas (o esperado para logs de auditoria e outboxes). Mesmo mínimo de 7 dias. Informa o tamanho da tabela. | — |
+| `unread-materialized-view` | 🔵 info | PostgreSQL: materialized view nunca lida desde o último reset das estatísticas, enquanto cada refresh continua recalculando ela. Ignorada quando outra view a lê. Mesmo mínimo de 7 dias. Informa o tamanho. | `DROP MATERIALIZED VIEW`, depois de conferir |
 | `wide-table` | 🟡 baixa | Mais de 40 colunas. Linhas e páginas de cache mais pesadas. | Separar numa tabela 1:1 |
 | `isolated-cluster` | 🔵 info | Grupo de tabelas ligadas entre si mas não ao modelo principal. | — |
 | `hub-table` | 🔵 info | Tabela com 8+ relações. A performance e os locks dela afetam tudo. | — |
 | `empty-table` | 🔵 info | Tabela conectada mas sem nenhuma linha. | — |
+
+As regras de tabela (chave primária, índice de FK, índice sem uso...) nunca se aplicam a views: elas não
+têm chaves próprias, e o índice único de uma materialized view pode existir só para permitir
+`REFRESH MATERIALIZED VIEW CONCURRENTLY`.
 
 O SQL sugerido é escrito para o seu dialeto (aspas, `DROP INDEX ... ON` no MySQL
 etc.). **Sempre revise antes de executar**, principalmente em tabelas grandes: no
@@ -256,6 +279,10 @@ Como a comparação funciona:
   tráfego, não as migrations, e um banco de CI recém-migrado está sempre vazio. Por isso `unused-index`,
   `unread-table` e `empty-table` não são comparados, e severidades que dependem da contagem de linhas usam
   o valor padrão. `--with-stats` mantém tudo isso.
+- **Views** são casadas pelo nome: adicionadas, removidas, ou alteradas quando a definição (ignorando
+  espaços) ou o tipo (view ↔ materialized view) mudou; `-v` mostra o diff da definição. Quando um dos
+  lados não tem informação de views (snapshot de um dbsight mais antigo, ou `--no-views`), as views ficam
+  de fora dos dois lados e um aviso explica.
 - `--exclude` filtra os snapshots também, então os dois lados são filtrados igual. O diff identifica cada
   lado pelo nome do arquivo ou por `dialeto:banco`, nunca pela URL, então é seguro publicar.
 
@@ -269,6 +296,9 @@ Como a comparação funciona:
   `information_schema.TABLES` e `mysql.innodb_index_stats` no MySQL (sem `SELECT` nessa tabela, o
   tamanho dos índices fica de fora e o dbsight mostra um aviso explicando) e da tabela `dbstat` no
   SQLite (tamanho das páginas, não o conteúdo das linhas). Use `--no-stats` para pular tudo isso.
+- As definições das views vêm do catálogo (`pg_get_viewdef`, `information_schema.VIEWS`,
+  `sqlite_master`). Para descobrir o que uma view do SQLite lê, o dbsight a compila num banco separado em
+  memória, com as mesmas tabelas e nenhuma linha; a view nunca é executada sobre os seus dados.
 - Ele nunca escreve no banco. Mesmo assim, a boa prática é usar um **usuário somente leitura**.
 - O HTML contém o seu **schema** (nomes, tipos, comentários), mas nenhum dado.
   Trate como qualquer documento interno.
@@ -276,7 +306,9 @@ Como a comparação funciona:
 
 ## Limitações
 
-- Views, triggers, funções e partições ainda não são analisadas.
+- Triggers, funções e partições ainda não são analisadas. As dependências de views não são lidas no
+  MariaDB, no MySQL antes do 8.0.13, no SQL Server nem no Oracle: nesses bancos as views aparecem sem
+  ligações (e o dbsight mostra um aviso).
 - Relações inferidas são uma heurística baseada em nomes (`<nome>_id` / `<nome>Id` → `<nome>`, `<nome>s`, `<nome>es`, `<nome>ies`).
   Podem deixar passar ou (raramente) errar; por isso aparecem separadas.
 - Schemas muito grandes (1000+ tabelas) funcionam, mas o layout por força fica lento:
@@ -289,7 +321,7 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
 - [x] Usar estatísticas reais de uso (`pg_stat_user_tables`, `pg_stat_user_indexes`) para achar **índices não usados e tabelas nunca lidas**
 - [x] Tamanho das tabelas em disco e tamanho do nó pelo tamanho
 - [x] Diff entre dois snapshots ("o que mudou nesta migration?")
-- [ ] Views e materialized views como nós do grafo
+- [x] Views e materialized views como nós do grafo
 - [ ] Arquivo de configuração (`dbsight.toml`) para limites e regras ignoradas
 - [ ] **Relatórios que escalam para schemas grandes**: `report --group-by rule|table`, achados repetidos
   agrupados num bloco só (uma explicação e depois a lista de correções), um resumo de "principais ações" para

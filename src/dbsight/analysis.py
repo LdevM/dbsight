@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 
-from .model import Index, Schema, Table
+from .model import Index, Schema, Table, View
 
 SEVERITIES = ("high", "medium", "low", "info")
 
@@ -28,11 +28,11 @@ HUB_MIN_DEGREE = 8
 
 @dataclass
 class Edge:
-    source: str  # table that holds the foreign key (child)
-    target: str  # referenced table (parent)
+    source: str  # table that holds the foreign key (child), or the view
+    target: str  # referenced table (parent), or the table/view the view reads
     columns: list[str]
     ref_columns: list[str]
-    kind: str = "fk"  # "fk" (declared) or "inferred"
+    kind: str = "fk"  # "fk" (declared), "inferred" or "view" (a view reads the target)
     name: str | None = None
 
 
@@ -57,7 +57,9 @@ class Report:
 
     @property
     def orphans(self) -> list[str]:
-        return sorted(t for t, d in self.degree.items() if d == 0)
+        """Tables with no relationship at all; a table some view reads isn't one."""
+        read_by_views = {e.target for e in self.edges if e.kind == "view"}
+        return sorted(t for t, d in self.degree.items() if d == 0 and t not in read_by_views)
 
     def findings_for(self, table_id: str) -> list[Finding]:
         return [f for f in self.findings if table_id in f.tables]
@@ -66,7 +68,7 @@ class Report:
         by_sev = {s: 0 for s in SEVERITIES}
         for f in self.findings:
             by_sev[f.severity] += 1
-        return {
+        out = {
             "tables": len(self.schema.tables),
             "columns": sum(len(t.columns) for t in self.schema.tables),
             "relations": sum(1 for e in self.edges if e.kind == "fk"),
@@ -75,6 +77,11 @@ class Report:
             "clusters": sum(1 for c in self.components if len(c) > 1),
             "findings": by_sev,
         }
+        if self.schema.views:
+            out["views"] = sum(1 for v in self.schema.views if not v.materialized)
+            out["materialized_views"] = sum(1 for v in self.schema.views if v.materialized)
+            out["view_dependencies"] = sum(1 for e in self.edges if e.kind == "view")
+        return out
 
     def to_dict(self) -> dict:
         return {
@@ -154,6 +161,11 @@ class Context:
         self.tables: dict[str, Table] = {t.id: t for t in schema.tables}
         self.declared = [e for e in edges if e.kind == "fk"]
         self.inferred = [e for e in edges if e.kind == "inferred"]
+        self.views: dict[str, View] = {v.id: v for v in schema.views}
+        self.view_users: dict[str, list[str]] = defaultdict(list)  # table/view id -> views reading it
+        for e in edges:
+            if e.kind == "view":
+                self.view_users[e.target].append(e.source)
         self.out_edges: dict[str, list[Edge]] = defaultdict(list)
         self.in_edges: dict[str, list[Edge]] = defaultdict(list)
         for e in self.declared:
@@ -214,6 +226,13 @@ def inferred_edges(schema: Schema, declared: list[Edge]) -> list[Edge]:
                 continue
             edges.append(Edge(t.id, target.id, [col.name], list(target.primary_key), "inferred"))
     return edges
+
+
+def view_edges(schema: Schema) -> list[Edge]:
+    """One edge per direct dependency of a view on a table or view of the schema.
+    Dependencies outside it (other schemas, excluded tables) only show in the details."""
+    known = {t.id for t in schema.tables} | {v.id for v in schema.views}
+    return [Edge(v.id, dep, [], [], "view") for v in schema.views for dep in v.depends_on if dep in known]
 
 
 def connected_components(table_ids: Iterable[str], edges: Iterable[Edge]) -> list[list[str]]:
@@ -323,8 +342,8 @@ def rule_orphan_table(ctx: Context) -> Iterable[Finding]:
         inferred_by_table[e.target].append(e)
 
     for t in ctx.schema.tables:
-        if ctx.degree[t.id] != 0:
-            continue
+        if ctx.degree[t.id] != 0 or ctx.view_users.get(t.id):
+            continue  # a table some view reads is in use, whatever its foreign keys
         hints = inferred_by_table.get(t.id, [])
         if hints:
             others = sorted({e.target if e.source == t.id else e.source for e in hints} - {t.id})
@@ -621,6 +640,29 @@ def rule_unread_table(ctx: Context) -> Iterable[Finding]:
             )
 
 
+def rule_unread_materialized_view(ctx: Context) -> Iterable[Finding]:
+    """Materialized views nothing read (PostgreSQL ``pg_stat_user_tables``). Each
+    refresh recomputes them anyway. Left out when another view reads them: reads
+    through that view count as reads here, and dropping it would need CASCADE."""
+    window = _stats_window(ctx)
+    if window is None:
+        return
+    for v in ctx.views.values():
+        if not v.materialized or v.reads != 0 or ctx.view_users.get(v.id):
+            continue
+        size = f" It takes {human_bytes(v.total_bytes)} on disk." if v.total_bytes else ""
+        yield Finding(
+            "unread-materialized-view", "info", v.id,
+            f"Materialized view `{v.id}` was never read",
+            f"The database recorded no reads of `{v.id}` {window}, but every "
+            "REFRESH MATERIALIZED VIEW still recomputes it from its tables." + size
+            + " Check scheduled jobs and reports (and read replicas, whose reads aren't "
+            "counted here) before dropping it.",
+            f"-- after confirming nothing queries it:\nDROP MATERIALIZED VIEW {ctx.q(v.id)};",
+            [v.id],
+        )
+
+
 def rule_circular_dependency(ctx: Context) -> Iterable[Finding]:
     for comp in strongly_connected(ctx.tables, ctx.declared):
         yield Finding(
@@ -701,6 +743,7 @@ RULES: list[Rule] = [
     rule_redundant_index,
     rule_unused_index,
     rule_unread_table,
+    rule_unread_materialized_view,
     rule_circular_dependency,
     rule_isolated_cluster,
     rule_hub_table,
@@ -715,7 +758,7 @@ def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[st
     # Drop FKs pointing outside the analyzed set (e.g. excluded tables or other schemas).
     known = {t.id for t in schema.tables}
     declared = [e for e in declared if e.target in known]
-    edges = declared + inferred_edges(schema, declared)
+    edges = declared + inferred_edges(schema, declared) + view_edges(schema)
 
     ctx = Context(schema, edges)
     ignored = set(ignore)
