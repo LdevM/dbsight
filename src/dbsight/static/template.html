@@ -364,7 +364,7 @@ input[type=search]:focus { border-color: var(--accent); }
       <button class="close" title="Close (Esc)">×</button>
       <header>
         <div class="name">${esc(t.id)}</div>
-        <div class="sub"><span>${t.columns.length} columns</span><span>${t.row_count != null ? fmt(t.row_count) + " rows" : "rows: n/a"}</span><span>${t.degree} relations</span>${t.activity != null ? `<span title="Reads + writes since the database statistics were last reset">${fmt(t.activity)} reads/writes</span>` : ""}</div>
+        <div class="sub"><span>${t.columns.length} columns</span><span>${t.row_count != null ? fmt(t.row_count) + " rows" : "rows: n/a"}</span><span>${t.degree} relations</span>${t.reads != null ? `<span title="Since the database statistics were last reset">${fmt(t.reads)} reads · ${fmt(t.activity - t.reads)} rows written</span>` : t.activity != null ? `<span title="Reads + writes since the database statistics were last reset">${fmt(t.activity)} reads/writes</span>` : ""}</div>
         ${t.comment ? `<div class="sub">${esc(t.comment)}</div>` : ""}
       </header>
       <div class="body">
@@ -380,7 +380,7 @@ input[type=search]:focus { border-color: var(--accent); }
         ${inc.length ? inc.map((e) => rel(e, e.source, e.columns.join(", "))).join("") : '<div class="empty" style="padding:6px">None</div>'}
         <h3>Indexes (${t.indexes.length + (t.primary_key.length ? 1 : 0)})</h3>
         ${t.primary_key.length ? `<div class="rel"><span class="mono">PRIMARY KEY</span><span class="via">${esc(t.primary_key.join(", "))}</span></div>` : ""}
-        ${t.indexes.map((ix) => `<div class="rel"><span class="mono">${esc(ix.name || "(unnamed)")}${ix.unique ? ' <span class="badge pk">UNIQUE</span>' : ""}</span><span class="via">${esc(ix.columns.join(", "))}</span></div>`).join("")}
+        ${t.indexes.map((ix) => `<div class="rel"><span class="mono">${esc(ix.name || "(unnamed)")}${ix.unique ? ' <span class="badge pk">UNIQUE</span>' : ""}</span><span class="via">${esc(ix.columns.join(", "))}${ix.scans != null ? ` · <span title="Index scans since the database statistics were last reset">${fmt(ix.scans)} scans</span>` : ""}</span></div>`).join("")}
       </div>`;
     $("#details").classList.add("open");
   }

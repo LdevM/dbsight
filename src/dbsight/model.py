@@ -40,6 +40,9 @@ class Index:
     where: str | None = None  # predicate of a partial index
     method: str | None = None  # access method when not the default (gin, gist, hash, brin...)
     include: list[str] = field(default_factory=list)  # covering (INCLUDE) columns
+    # Index scans since the statistics were last reset (PostgreSQL only). None when
+    # unknown, and for indexes that back a constraint (they can't be dropped anyway).
+    scans: int | None = None
 
     @property
     def is_plain_btree(self) -> bool:
@@ -57,6 +60,8 @@ class Table:
     row_count: int | None = None
     # Reads + writes since the database's statistics were last reset (PostgreSQL only).
     activity: int | None = None
+    # The reads part of ``activity``: sequential + index scans (PostgreSQL only).
+    reads: int | None = None
     comment: str | None = None
 
     @property
@@ -75,6 +80,9 @@ class Schema:
     tables: list[Table] = field(default_factory=list)
     dialect: str = "unknown"
     database: str | None = None
+    # Days between the last statistics reset and introspection (PostgreSQL only).
+    # None when unknown or when the statistics were never reset.
+    stats_days: float | None = None
 
     def table(self, table_id: str) -> Table | None:
         for t in self.tables:
@@ -99,7 +107,13 @@ class Schema:
                     indexes=[Index(**ix) for ix in t.get("indexes", [])],
                     row_count=t.get("row_count"),
                     activity=t.get("activity"),
+                    reads=t.get("reads"),
                     comment=t.get("comment"),
                 )
             )
-        return cls(tables=tables, dialect=data.get("dialect", "unknown"), database=data.get("database"))
+        return cls(
+            tables=tables,
+            dialect=data.get("dialect", "unknown"),
+            database=data.get("database"),
+            stats_days=data.get("stats_days"),
+        )

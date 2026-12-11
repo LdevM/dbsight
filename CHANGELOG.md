@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `unused-index` rule (PostgreSQL): indexes never scanned since the statistics were last reset
+  (`pg_stat_user_indexes`), with a `DROP INDEX CONCURRENTLY` fix. Constraint indexes, the only index of a
+  foreign key and redundant indexes are skipped.
+- `unread-table` rule (PostgreSQL): tables with rows or writes but no reads since the statistics were last reset.
+- Both rules stay quiet while the statistics are less than 7 days old.
+- Snapshots record index scans (`Index.scans`), table reads (`Table.reads`) and the statistics age
+  (`Schema.stats_days`); the table details in the HTML show reads, rows written and scans per index.
+
 ## [0.1.0] - 2026-12-10
 
 First release on PyPI.
