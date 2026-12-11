@@ -1,6 +1,6 @@
 """Database-agnostic schema model.
 
-Everything dbgraph does (analysis, rendering, exporting) works on these plain
+Everything dbsight does (analysis, rendering, exporting) works on these plain
 dataclasses, so it never needs a live connection after introspection. A schema
 can be saved to JSON and loaded back, which makes snapshots, CI checks and
 tests trivial.
@@ -83,7 +83,7 @@ class Schema:
         return None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"format": "dbgraph-schema", "version": 1, **asdict(self)}
+        return {"format": "dbsight-schema", "version": 1, **asdict(self)}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Schema:

@@ -132,7 +132,7 @@ input[type=search]:focus { border-color: var(--accent); }
     <div class="brand">
       <h1>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7.2 7.3 10.5 16M16.8 7.3 13.5 16M7.5 6h9"/></svg>
-        dbgraph
+        dbsight
       </h1>
       <div class="db" id="dbname"></div>
     </div>
@@ -189,11 +189,11 @@ input[type=search]:focus { border-color: var(--accent); }
 </div>
 
 <script>__VENDOR__</script>
-<script id="dbgraph-data" type="application/json">__DATA__</script>
+<script id="dbsight-data" type="application/json">__DATA__</script>
 <script>
 (function () {
   "use strict";
-  const DATA = JSON.parse(document.getElementById("dbgraph-data").textContent);
+  const DATA = JSON.parse(document.getElementById("dbsight-data").textContent);
   if (window.cytoscapeFcose) cytoscape.use(window.cytoscapeFcose);
 
   const SEV = ["high", "medium", "low", "info"];
@@ -211,7 +211,7 @@ input[type=search]:focus { border-color: var(--accent); }
   // ---------- header & stats ----------
   const S = DATA.summary;
   $("#dbname").textContent = [DATA.meta.database, DATA.meta.dialect].filter(Boolean).join(" · ");
-  document.title = "dbgraph · " + (DATA.meta.database || "schema");
+  document.title = "dbsight · " + (DATA.meta.database || "schema");
   const issues = S.findings.high + S.findings.medium + S.findings.low;
   $("#stats").innerHTML = [
     ["Tables", S.tables, ""], ["Relations", S.relations, ""], ["Inferred", S.inferred_relations, ""],
@@ -219,7 +219,7 @@ input[type=search]:focus { border-color: var(--accent); }
   ].map(([k, v, cls, act]) => `<div class="stat ${cls}" ${act ? `data-action="${act}"` : ""}><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
   $("#n-issues").textContent = DATA.findings.length;
   $("#n-tables").textContent = DATA.tables.length;
-  $("#foot").innerHTML = `Generated ${esc(DATA.meta.generated_at)} · <a href="${esc(DATA.meta.repo)}" target="_blank" rel="noopener">dbgraph ${esc(DATA.meta.version)}</a>`;
+  $("#foot").innerHTML = `Generated ${esc(DATA.meta.generated_at)} · <a href="${esc(DATA.meta.repo)}" target="_blank" rel="noopener">dbsight ${esc(DATA.meta.version)}</a>`;
   $("#table-names").innerHTML = DATA.tables.map((t) => `<option value="${esc(t.id)}">`).join("");
 
   // ---------- graph ----------
@@ -310,7 +310,7 @@ input[type=search]:focus { border-color: var(--accent); }
   $("#b-png").addEventListener("click", () => {
     const a = document.createElement("a");
     a.href = cy.png({ full: true, scale: 2, bg: css("--bg") });
-    a.download = (DATA.meta.database || "schema").replace(/[^\w.-]+/g, "_") + "-dbgraph.png";
+    a.download = (DATA.meta.database || "schema").replace(/[^\w.-]+/g, "_") + "-dbsight.png";
     a.click();
   });
 
@@ -499,7 +499,7 @@ input[type=search]:focus { border-color: var(--accent); }
   }
   fromHash();
   window.addEventListener("hashchange", fromHash);
-  window.dbgraph = { cy, data: DATA, selectTable };
+  window.dbsight = { cy, data: DATA, selectTable };
 })();
 </script>
 </body>

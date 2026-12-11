@@ -16,7 +16,7 @@ VENDOR_FILES = ["cytoscape.min.js", "layout-base.js", "cose-base.js", "cytoscape
 
 
 def _static(name: str) -> str:
-    return resources.files("dbgraph").joinpath("static", name).read_text(encoding="utf-8")
+    return resources.files("dbsight").joinpath("static", name).read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- #
@@ -53,7 +53,7 @@ def to_html(report: Report) -> str:
     data = data.replace("</", "<\\/").replace("<!--", "<\\!--")
     vendor = "\n".join(_static(f"vendor/{f}") for f in VENDOR_FILES)
     vendor = vendor.replace("</script", "<\\/script")
-    title = f"dbgraph · {report.schema.database or 'schema'}"
+    title = f"dbsight · {report.schema.database or 'schema'}"
     html = _static("template.html")
     # Placeholders are replaced in a single pass so injected content is never re-scanned.
     subs = {"__TITLE__": _html_escape(title), "__VENDOR__": vendor, "__DATA__": data}
@@ -109,7 +109,7 @@ def to_dot(report: Report, include_inferred: bool = True) -> str:
         return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
     lines = [
-        "digraph dbgraph {",
+        "digraph dbsight {",
         '  graph [rankdir=LR, bgcolor="#0d1117", fontname="Helvetica", overlap=false, splines=true];',
         '  node [shape=box, style="rounded,filled", fillcolor="#2f81f7", color="#79b8ff", '
         'fontcolor="white", fontname="Helvetica"];',
@@ -146,7 +146,7 @@ _ICON = {"high": "🔴", "medium": "🟠", "low": "🟡", "info": "🔵"}
 def to_markdown(report: Report) -> str:
     s = report.summary()
     out = [
-        f"# dbgraph report: {report.schema.database or 'schema'}",
+        f"# dbsight report: {report.schema.database or 'schema'}",
         "",
         "| Tables | Relations | Inferred | Orphans | Clusters | 🔴 High | 🟠 Medium | 🟡 Low | 🔵 Info |",
         "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -185,7 +185,7 @@ def to_text(report: Report, color: bool = False, verbose: bool = False) -> str:
     def tick(t):
         return re.sub(r"`([^`]+)`", lambda m: st(m.group(1), "1"), t)
     lines = [
-        st(f"dbgraph · {report.schema.database or 'schema'} ({report.schema.dialect})", "1"),
+        st(f"dbsight · {report.schema.database or 'schema'} ({report.schema.dialect})", "1"),
         "",
         f"  {s['tables']} tables · {s['columns']} columns · {s['relations']} relations"
         f" · {s['inferred_relations']} inferred · {s['clusters']} clusters",

@@ -3,8 +3,8 @@
 Skipped unless the matching environment variable is set (CI sets them, see
 .github/workflows/ci.yml). To run locally:
 
-    docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=dbgraph postgres:17
-    export DBGRAPH_TEST_POSTGRES_URL=postgresql+psycopg://postgres:dbgraph@localhost:5432/postgres
+    docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=dbsight postgres:17
+    export DBSIGHT_TEST_POSTGRES_URL=postgresql+psycopg://postgres:dbsight@localhost:5432/postgres
     pytest tests/test_live_databases.py
 
 The target database is wiped of the fixture's tables: never point these
@@ -18,15 +18,15 @@ from pathlib import Path
 
 import pytest
 
-from dbgraph.analysis import analyze
-from dbgraph.introspect import introspect
+from dbsight.analysis import analyze
+from dbsight.introspect import introspect
 
 FIXTURE = Path(__file__).parent / "fixtures" / "portable.sql"
 TABLES = ["order_items", "orders", "wishlists", "audit_log", "products", "users"]
 
 TARGETS = {
-    "postgresql": os.environ.get("DBGRAPH_TEST_POSTGRES_URL"),
-    "mysql": os.environ.get("DBGRAPH_TEST_MYSQL_URL"),
+    "postgresql": os.environ.get("DBSIGHT_TEST_POSTGRES_URL"),
+    "mysql": os.environ.get("DBSIGHT_TEST_MYSQL_URL"),
 }
 
 
@@ -54,7 +54,7 @@ def _load_fixture(url: str) -> None:
 def test_live_database(dialect):
     url = TARGETS[dialect]
     if not url:
-        pytest.skip(f"set DBGRAPH_TEST_{dialect.upper()}_URL to run")
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
     _load_fixture(url)
 
     schema = introspect(url)

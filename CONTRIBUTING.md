@@ -1,4 +1,4 @@
-# Contributing to dbgraph
+# Contributing to dbsight
 
 Thanks for helping! Contributions in **English or Portuguese** are welcome:
 issues, pull requests and discussions in either language are fine.
@@ -21,26 +21,26 @@ Requirements: Python 3.10+ and git. No database server is needed for most work:
 the test suite uses SQLite.
 
 ```bash
-git clone https://github.com/LdevM/dbgraph.git
-cd dbgraph
+git clone https://github.com/LdevM/dbsight.git
+cd dbsight
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 
 pytest                  # run the tests
 ruff check src tests    # lint
-dbgraph demo            # see your changes in the browser
+dbsight demo            # see your changes in the browser
 ```
 
 ## Project layout
 
 ```
-src/dbgraph/
+src/dbsight/
 ├── model.py         # plain dataclasses: Schema, Table, Column, ForeignKey, Index
 ├── introspect.py    # live database -> Schema (via SQLAlchemy's inspector)
 ├── analysis.py      # graph building + all the rules -> Report
 ├── render.py        # Report -> HTML, Markdown, Mermaid, DOT, JSON, terminal text
-├── cli.py           # the `dbgraph` command
-├── demo.py/.sql     # sample database used by `dbgraph demo` and the tests
+├── cli.py           # the `dbsight` command
+├── demo.py/.sql     # sample database used by `dbsight demo` and the tests
 └── static/
     ├── template.html   # the interactive page (vanilla JS + Cytoscape.js)
     └── vendor/         # bundled third-party JS (don't edit by hand)
@@ -58,7 +58,7 @@ Rules and renderers never talk to the database, which is why they're easy to tes
 A rule is a function that receives a `Context` and yields `Finding`s. Example:
 flag columns named `password` that are stored as plain `VARCHAR`.
 
-1. **Write the function** in `src/dbgraph/analysis.py`:
+1. **Write the function** in `src/dbsight/analysis.py`:
 
    ```python
    def rule_plaintext_password(ctx: Context) -> Iterable[Finding]:
@@ -85,7 +85,7 @@ flag columns named `password` that are stored as plain `VARCHAR`.
 3. **Test it** in `tests/test_analysis.py`, with a small hand-made `Schema` (see the
    `tbl()` helper) covering one case that should fire and one that shouldn't.
 
-4. **Document it** in the "What dbgraph checks" table of both READMEs.
+4. **Document it** in the "What dbsight checks" table of both READMEs.
 
 Guidelines for good rules:
 
@@ -96,15 +96,15 @@ Guidelines for good rules:
 
 ## Working on the interactive page
 
-`src/dbgraph/static/template.html` is a single file with the CSS, markup and JS.
+`src/dbsight/static/template.html` is a single file with the CSS, markup and JS.
 The Python side injects the vendored libraries and a JSON payload (see
-`render.html_payload()`). There's no build step: edit, then run `dbgraph demo` and
+`render.html_payload()`). There's no build step: edit, then run `dbsight demo` and
 reload. Keep it dependency-free and working offline.
 
 To refresh the README screenshots, generate the demo page and use headless Chrome:
 
 ```bash
-dbgraph html /tmp/dbgraph-demo.db -o /tmp/demo.html   # after running `dbgraph demo` once
+dbsight html /tmp/dbsight-demo.db -o /tmp/demo.html   # after running `dbsight demo` once
 google-chrome --headless=new --hide-scrollbars --window-size=1600,1000 \
   --virtual-time-budget=8000 --screenshot=docs/images/overview.png file:///tmp/demo.html
 # `#table=orders` at the end of the URL opens the page with a table selected
@@ -115,12 +115,12 @@ google-chrome --headless=new --hide-scrollbars --window-size=1600,1000 \
 CI runs `tests/test_live_databases.py` against real servers. Locally, with Docker:
 
 ```bash
-docker run -d --name dbgraph-pg -p 5432:5432 -e POSTGRES_PASSWORD=dbgraph postgres:17
-docker run -d --name dbgraph-my -p 3306:3306 -e MYSQL_ROOT_PASSWORD=dbgraph -e MYSQL_DATABASE=dbgraph mysql:8.4
+docker run -d --name dbsight-pg -p 5432:5432 -e POSTGRES_PASSWORD=dbsight postgres:17
+docker run -d --name dbsight-my -p 3306:3306 -e MYSQL_ROOT_PASSWORD=dbsight -e MYSQL_DATABASE=dbsight mysql:8.4
 pip install -e ".[dev,postgres,mysql]" cryptography
 
-export DBGRAPH_TEST_POSTGRES_URL=postgresql+psycopg://postgres:dbgraph@localhost:5432/postgres
-export DBGRAPH_TEST_MYSQL_URL=mysql+pymysql://root:dbgraph@127.0.0.1:3306/dbgraph
+export DBSIGHT_TEST_POSTGRES_URL=postgresql+psycopg://postgres:dbsight@localhost:5432/postgres
+export DBSIGHT_TEST_MYSQL_URL=mysql+pymysql://root:dbsight@127.0.0.1:3306/dbsight
 pytest tests/test_live_databases.py -v
 ```
 

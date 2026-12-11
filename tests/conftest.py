@@ -1,8 +1,8 @@
 import pytest
 
-from dbgraph.analysis import analyze
-from dbgraph.demo import build_demo_db
-from dbgraph.introspect import introspect
+from dbsight.analysis import analyze
+from dbsight.demo import build_demo_db
+from dbsight.introspect import introspect
 
 
 @pytest.fixture(scope="session")

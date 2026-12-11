@@ -1,4 +1,4 @@
--- dbgraph demo database: a small e-commerce schema with realistic problems
+-- dbsight demo database: a small e-commerce schema with realistic problems
 -- planted on purpose, so every kind of finding shows up.
 
 CREATE TABLE users (

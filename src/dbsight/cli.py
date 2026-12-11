@@ -1,9 +1,9 @@
 """Command line interface.
 
-    dbgraph html     URL   -> interactive HTML graph
-    dbgraph report   URL   -> findings in the terminal / Markdown / JSON (CI friendly)
-    dbgraph export   URL   -> Mermaid, Graphviz DOT, JSON report or schema snapshot
-    dbgraph demo           -> try it on a bundled sample database
+    dbsight html     URL   -> interactive HTML graph
+    dbsight report   URL   -> findings in the terminal / Markdown / JSON (CI friendly)
+    dbsight export   URL   -> Mermaid, Graphviz DOT, JSON report or schema snapshot
+    dbsight demo           -> try it on a bundled sample database
 """
 
 from __future__ import annotations
@@ -35,11 +35,11 @@ def load_schema(source: str | None, args) -> Schema:
     source = source or os.environ.get("DATABASE_URL")
     if not source:
         raise SystemExit("error: give a database URL (or set DATABASE_URL). Example:\n"
-                         "  dbgraph html postgresql://user:pass@localhost:5432/mydb")
+                         "  dbsight html postgresql://user:pass@localhost:5432/mydb")
     path = Path(source)
     if "://" not in source and path.suffix.lower() == ".json":
         data = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("format") == "dbgraph-report":
+        if data.get("format") in ("dbsight-report", "dbgraph-report"):  # dbgraph = pre-rename name
             data = data["schema"]
         return Schema.from_dict(data)
     if "://" not in source:
@@ -70,7 +70,7 @@ def _open(path: Path) -> None:
 
 def _common(p: argparse.ArgumentParser, url: bool = True) -> None:
     if url:
-        p.add_argument("url", nargs="?", help="SQLAlchemy URL, SQLite file or dbgraph JSON snapshot "
+        p.add_argument("url", nargs="?", help="SQLAlchemy URL, SQLite file or dbsight JSON snapshot "
                        "(default: $DATABASE_URL)")
     p.add_argument("-s", "--schema", action="append", metavar="NAME",
                    help="database schema to read (repeatable; default: the default schema)")
@@ -130,7 +130,7 @@ def cmd_export(args) -> int:
 def cmd_demo(args) -> int:
     from .demo import build_demo_db
 
-    tmp = Path(tempfile.gettempdir()) / "dbgraph-demo.db"
+    tmp = Path(tempfile.gettempdir()) / "dbsight-demo.db"
     build_demo_db(tmp)
     args.url = str(tmp)
     args.schema = args.exclude = args.ignore = None
@@ -141,22 +141,22 @@ def cmd_demo(args) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="dbgraph",
+        prog="dbsight",
         description="See your whole database as a graph and find what to optimize.",
         epilog="Examples:\n"
-               "  dbgraph demo\n"
-               "  dbgraph html postgresql://user:pass@localhost/shop --open\n"
-               "  dbgraph report mysql+pymysql://root@localhost/shop -v\n"
-               "  dbgraph report $DATABASE_URL --fail-on high      # in CI\n"
-               "  dbgraph export app.db -f mermaid -o schema.md",
+               "  dbsight demo\n"
+               "  dbsight html postgresql://user:pass@localhost/shop --open\n"
+               "  dbsight report mysql+pymysql://root@localhost/shop -v\n"
+               "  dbsight report $DATABASE_URL --fail-on high      # in CI\n"
+               "  dbsight export app.db -f mermaid -o schema.md",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("-V", "--version", action="version", version=f"dbgraph {__version__}")
+    p.add_argument("-V", "--version", action="version", version=f"dbsight {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     h = sub.add_parser("html", help="generate an interactive HTML graph")
     _common(h)
-    h.add_argument("-o", "--output", default="dbgraph.html", help="output file (default: dbgraph.html)")
+    h.add_argument("-o", "--output", default="dbsight.html", help="output file (default: dbsight.html)")
     h.add_argument("--open", action="store_true", help="open the result in your browser")
     h.set_defaults(func=cmd_html)
 
@@ -174,14 +174,14 @@ def build_parser() -> argparse.ArgumentParser:
     _common(e)
     e.add_argument("-f", "--format", choices=["mermaid", "dot", "json", "schema"], default="mermaid",
                    help="mermaid (ER diagram), dot (Graphviz), json (full report), "
-                        "schema (snapshot you can feed back to dbgraph)")
+                        "schema (snapshot you can feed back to dbsight)")
     e.add_argument("-o", "--output", help="write to a file instead of stdout")
     e.add_argument("--no-inferred", action="store_true", help="leave inferred relations out")
     e.add_argument("--no-columns", action="store_true", help="mermaid: tables only, no columns")
     e.set_defaults(func=cmd_export)
 
     d = sub.add_parser("demo", help="open the graph of a bundled sample database")
-    d.add_argument("-o", "--output", default="dbgraph-demo.html")
+    d.add_argument("-o", "--output", default="dbsight-demo.html")
     d.add_argument("--no-open", dest="open", action="store_false", help="don't open the browser")
     d.set_defaults(func=cmd_demo)
     return p

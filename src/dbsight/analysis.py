@@ -78,7 +78,7 @@ class Report:
 
     def to_dict(self) -> dict:
         return {
-            "format": "dbgraph-report",
+            "format": "dbsight-report",
             "version": 1,
             "summary": self.summary(),
             "schema": self.schema.to_dict(),

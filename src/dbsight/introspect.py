@@ -1,8 +1,8 @@
-"""Read a live database's structure into a :class:`~dbgraph.model.Schema`.
+"""Read a live database's structure into a :class:`~dbsight.model.Schema`.
 
 Introspection goes through SQLAlchemy's inspector, so any database with a
 SQLAlchemy dialect works (PostgreSQL, MySQL/MariaDB, SQLite, SQL Server,
-Oracle, ...). dbgraph only *reads* catalog metadata: it never touches your
+Oracle, ...). dbsight only *reads* catalog metadata: it never touches your
 data, except for the optional row-count statistics.
 """
 
@@ -19,8 +19,8 @@ class IntrospectionError(RuntimeError):
 
 
 DRIVER_HINTS = {
-    "postgresql": "'psycopg[binary]'  (or: pip install 'dbgraph[postgres]')",
-    "mysql": "pymysql  (or: pip install 'dbgraph[mysql]'), and use a mysql+pymysql:// URL",
+    "postgresql": "'psycopg[binary]'  (or: pip install 'dbsight[postgres]')",
+    "mysql": "pymysql  (or: pip install 'dbsight[mysql]'), and use a mysql+pymysql:// URL",
     "mariadb": "pymysql, and use a mariadb+pymysql:// URL",
     "mssql": "pyodbc  (plus Microsoft's ODBC driver)",
     "oracle": "oracledb, and use an oracle+oracledb:// URL",

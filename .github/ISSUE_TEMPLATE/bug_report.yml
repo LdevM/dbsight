@@ -12,8 +12,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: dbgraph version
-      placeholder: "dbgraph --version"
+      label: dbsight version
+      placeholder: "dbsight --version"
     validations:
       required: true
   - type: input
@@ -29,5 +29,5 @@ body:
       label: Minimal schema to reproduce
       description: |
         The smallest CREATE TABLE statements that trigger the problem, or a schema snapshot
-        from `dbgraph export <url> -f schema` (remove anything confidential first).
+        from `dbsight export <url> -f schema` (remove anything confidential first).
       render: sql

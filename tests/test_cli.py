@@ -2,10 +2,10 @@ import json
 
 import pytest
 
-from dbgraph.analysis import analyze
-from dbgraph.cli import main
-from dbgraph.model import Column, Schema, Table
-from dbgraph.render import to_html, to_mermaid
+from dbsight.analysis import analyze
+from dbsight.cli import main
+from dbsight.model import Column, Schema, Table
+from dbsight.render import to_html, to_mermaid
 
 
 def test_html_command(demo_db, tmp_path):
@@ -14,7 +14,7 @@ def test_html_command(demo_db, tmp_path):
     html = out.read_text()
     assert html.startswith("<!DOCTYPE html>")
     assert "__DATA__" not in html and "__VENDOR__" not in html
-    data = html.split('<script id="dbgraph-data" type="application/json">')[1].split("</script>")[0]
+    data = html.split('<script id="dbsight-data" type="application/json">')[1].split("</script>")[0]
     payload = json.loads(data)
     assert payload["summary"]["tables"] == 26
 
@@ -28,9 +28,9 @@ def test_report_fail_on(demo_db, capsys):
 
 def test_report_formats(demo_db, capsys):
     main(["report", str(demo_db), "-f", "json"])
-    assert json.loads(capsys.readouterr().out)["format"] == "dbgraph-report"
+    assert json.loads(capsys.readouterr().out)["format"] == "dbsight-report"
     main(["report", str(demo_db), "-f", "markdown"])
-    assert capsys.readouterr().out.startswith("# dbgraph report")
+    assert capsys.readouterr().out.startswith("# dbsight report")
 
 
 def test_export_and_snapshot_roundtrip(demo_db, tmp_path, capsys):
@@ -42,7 +42,7 @@ def test_export_and_snapshot_roundtrip(demo_db, tmp_path, capsys):
     main(["export", str(snap), "-f", "mermaid"])
     assert capsys.readouterr().out.startswith("erDiagram")
     main(["export", str(snap), "-f", "dot"])
-    assert capsys.readouterr().out.startswith("digraph dbgraph")
+    assert capsys.readouterr().out.startswith("digraph dbsight")
 
 
 def test_exclude(demo_db, capsys):

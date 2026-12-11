@@ -3,14 +3,14 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "dbgraph"
+name = "dbsight"
 dynamic = ["version"]
 description = "See your whole database as a graph: relationships, orphan tables, missing indexes and other optimization hints."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-authors = [{ name = "dbgraph contributors" }]
+authors = [{ name = "dbsight contributors" }]
 keywords = ["database", "schema", "erd", "graph", "postgresql", "mysql", "sqlite", "optimization", "visualization"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -31,17 +31,17 @@ all = ["psycopg[binary]>=3.1", "PyMySQL>=1.1"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
-dbgraph = "dbgraph.cli:main"
+dbsight = "dbsight.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/LdevM/dbgraph"
-Issues = "https://github.com/LdevM/dbgraph/issues"
+Homepage = "https://github.com/LdevM/dbsight"
+Issues = "https://github.com/LdevM/dbsight/issues"
 
 [tool.hatch.version]
-path = "src/dbgraph/__init__.py"
+path = "src/dbsight/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/dbgraph"]
+packages = ["src/dbsight"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -55,4 +55,4 @@ select = ["E", "F", "W", "I", "B", "UP"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
-"src/dbgraph/__init__.py" = ["E402"]
+"src/dbsight/__init__.py" = ["E402"]

@@ -1,7 +1,7 @@
 from conftest import rules_for
 
-from dbgraph.analysis import Edge, analyze, connected_components, strongly_connected
-from dbgraph.model import Column, ForeignKey, Index, Schema, Table
+from dbsight.analysis import Edge, analyze, connected_components, strongly_connected
+from dbsight.model import Column, ForeignKey, Index, Schema, Table
 
 
 def tbl(name, cols=("id",), pk=("id",), fks=(), indexes=(), rows=None):

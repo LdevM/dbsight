@@ -10,8 +10,8 @@ dist/
 .coverage
 htmlcov/
 
-# dbgraph outputs
-dbgraph.html
-dbgraph-demo.html
+# dbsight outputs
+dbsight.html
+dbsight-demo.html
 *.db
 !tests/fixtures/*.db

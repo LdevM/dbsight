@@ -1,20 +1,21 @@
 <div align="center">
 
-# dbgraph
+# dbsight
 
 **Veja o seu banco de dados inteiro como um grafo e descubra o que otimizar.**
 
 Relacionamentos, tabelas órfãs, índices faltando, chaves estrangeiras não declaradas e mais,<br>
 numa página interativa gerada com um único comando.
 
-[![CI](https://github.com/LdevM/dbgraph/actions/workflows/ci.yml/badge.svg)](https://github.com/LdevM/dbgraph/actions/workflows/ci.yml)
-[![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/LdevM/dbsight/actions/workflows/ci.yml/badge.svg)](https://github.com/LdevM/dbsight/actions/workflows/ci.yml)
+[![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](https://github.com/LdevM/dbsight/blob/main/LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/dbsight)](https://pypi.org/project/dbsight/)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Bancos](https://img.shields.io/badge/testado%20em-PostgreSQL%20%C2%B7%20MySQL%20%C2%B7%20SQLite-success)
 
-[English](README.md) · [Começo rápido](#começo-rápido) · [O que é verificado](#o-que-o-dbgraph-verifica) · [Como contribuir](CONTRIBUTING.md)
+[English](https://github.com/LdevM/dbsight/blob/main/README.md) · [Começo rápido](#começo-rápido) · [O que é verificado](#o-que-o-dbsight-verifica) · [Como contribuir](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md)
 
-<img src="docs/images/overview.png" alt="dbgraph mostrando um banco de e-commerce como grafo, com tabelas órfãs em vermelho e a lista de problemas na lateral" width="100%">
+<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/overview.png" alt="dbsight mostrando um banco de e-commerce como grafo, com tabelas órfãs em vermelho e a lista de problemas na lateral" width="100%">
 
 </div>
 
@@ -22,7 +23,7 @@ numa página interativa gerada com um único comando.
 
 Bancos de dados crescem por acúmulo. Depois de alguns anos ninguém sabe quais
 tabelas ainda são usadas, quais relações nunca foram declaradas ou por que aquele
-`JOIN` ficou lento. Ferramentas de diagrama ER desenham caixinhas; **o dbgraph
+`JOIN` ficou lento. Ferramentas de diagrama ER desenham caixinhas; **o dbsight
 também diz o que está errado com elas**:
 
 - **Tabelas jogadas**: nenhuma chave estrangeira entrando ou saindo, muitas vezes restos de uma funcionalidade antiga.
@@ -36,10 +37,10 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 ## Funcionalidades
 
 - 🕸️ **Grafo interativo**: zoom, busca, filtros e vários layouts. Clique numa tabela para ver colunas, índices, relações e problemas.
-- 🔍 **11 regras de análise** focadas em performance e integridade ([lista completa](#o-que-o-dbgraph-verifica)).
+- 🔍 **11 regras de análise** focadas em performance e integridade ([lista completa](#o-que-o-dbsight-verifica)).
 - 🧠 **Relações inferidas**: encontra colunas `<coisa>_id` que apontam para uma tabela `<coisas>` sem FK, e desenha como linha tracejada.
 - 📄 **Um único arquivo HTML autocontido**: funciona offline, sem servidor, fácil de anexar num ticket ou PR.
-- 🤖 **Pronto para CI**: `dbgraph report --fail-on high` quebra o build quando alguém cria uma tabela sem chave primária.
+- 🤖 **Pronto para CI**: `dbsight report --fail-on high` quebra o build quando alguém cria uma tabela sem chave primária.
 - 🔁 **Exportações**: Mermaid (renderiza no GitHub), Graphviz DOT, JSON, Markdown.
 - 🔒 **Somente leitura**: lê apenas os metadados do catálogo. Seus dados nunca são lidos (exceto a contagem de linhas opcional no SQLite) e nunca saem da sua máquina.
 - 🗄️ **Qualquer banco suportado pelo SQLAlchemy**: testado no CI com PostgreSQL, MySQL e SQLite; SQL Server, Oracle, MariaDB e outros devem funcionar pelos seus dialetos do SQLAlchemy (relatos são bem-vindos!).
@@ -47,26 +48,26 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 ## Começo rápido
 
 ```bash
-pipx install "git+https://github.com/LdevM/dbgraph.git"   # ou: pip install ...
+pipx install dbsight          # ou: pip install dbsight
 
-dbgraph demo        # abre o grafo de um banco de e-commerce de exemplo
+dbsight demo        # abre o grafo de um banco de e-commerce de exemplo
 ```
 
 Depois aponte para o seu banco:
 
 ```bash
-dbgraph html postgresql://usuario:senha@localhost:5432/meubanco --open
+dbsight html postgresql://usuario:senha@localhost:5432/meubanco --open
 ```
 
-> Você precisa do driver do seu banco: `pip install "dbgraph[postgres]"`, `"dbgraph[mysql]"`
+> Você precisa do driver do seu banco: `pip install "dbsight[postgres]"`, `"dbsight[mysql]"`
 > ou instale o driver diretamente (`psycopg`, `pymysql`, `pyodbc`, `oracledb`...). SQLite funciona sem nada extra.
 
 ## Como usar
 
 ### Conectando
 
-O dbgraph aceita qualquer [URL do SQLAlchemy](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls),
-o caminho de um arquivo SQLite ou um snapshot JSON gerado pelo próprio dbgraph.
+O dbsight aceita qualquer [URL do SQLAlchemy](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls),
+o caminho de um arquivo SQLite ou um snapshot JSON gerado pelo próprio dbsight.
 
 | Banco | Exemplo |
 |---|---|
@@ -75,23 +76,23 @@ o caminho de um arquivo SQLite ou um snapshot JSON gerado pelo próprio dbgraph.
 | SQLite | `./app.db` ou `sqlite:///caminho/para/app.db` |
 | SQL Server | `mssql+pyodbc://usuario:senha@host/banco?driver=ODBC+Driver+18+for+SQL+Server` |
 | Oracle | `oracle+oracledb://usuario:senha@host:1521/?service_name=XEPDB1` |
-| Snapshot | `schema.json` (gerado com `dbgraph export ... -f schema`) |
+| Snapshot | `schema.json` (gerado com `dbsight export ... -f schema`) |
 
 Para não deixar a senha no histórico do terminal, omita a URL e use a variável `DATABASE_URL`:
 
 ```bash
 export DATABASE_URL=postgresql://leitura@db.interno/loja
-dbgraph html --open
+dbsight html --open
 ```
 
 ### Comandos
 
 | Comando | O que faz |
 |---|---|
-| `dbgraph html [URL]` | Gera o grafo interativo (`dbgraph.html` por padrão). `--open` abre no navegador. |
-| `dbgraph report [URL]` | Mostra os achados. `-v` explica cada um e mostra o SQL da correção. `-f markdown\|json` para outros formatos. `--fail-on SEVERIDADE` sai com código 1 se houver achado dessa severidade ou pior. |
-| `dbgraph export [URL]` | `-f mermaid` (diagrama ER), `dot` (Graphviz), `json` (relatório completo) ou `schema` (snapshot para analisar depois, sem conexão). |
-| `dbgraph demo` | Cria um banco de exemplo com problemas plantados e abre o grafo dele. |
+| `dbsight html [URL]` | Gera o grafo interativo (`dbsight.html` por padrão). `--open` abre no navegador. |
+| `dbsight report [URL]` | Mostra os achados. `-v` explica cada um e mostra o SQL da correção. `-f markdown\|json` para outros formatos. `--fail-on SEVERIDADE` sai com código 1 se houver achado dessa severidade ou pior. |
+| `dbsight export [URL]` | `-f mermaid` (diagrama ER), `dot` (Graphviz), `json` (relatório completo) ou `schema` (snapshot para analisar depois, sem conexão). |
+| `dbsight demo` | Cria um banco de exemplo com problemas plantados e abre o grafo dele. |
 
 Opções comuns a `html`, `report` e `export`:
 
@@ -106,20 +107,20 @@ Opções comuns a `html`, `report` e `export`:
 
 ```bash
 # Vários schemas do PostgreSQL, sem as tabelas do framework
-dbgraph html postgresql://localhost/erp -s public -s faturamento -x 'django_*' -x 'auth_*'
+dbsight html postgresql://localhost/erp -s public -s faturamento -x 'django_*' -x 'auth_*'
 
 # Relatório detalhado com os SQLs de correção, em Markdown para um PR ou wiki
-dbgraph report mysql+pymysql://root@localhost/loja -f markdown -o relatorio-banco.md
+dbsight report mysql+pymysql://root@localhost/loja -f markdown -o relatorio-banco.md
 
 # Tire um snapshot da produção uma vez e analise em qualquer lugar (sem conexão depois)
-dbgraph export "$PROD_READONLY_URL" -f schema -o prod-schema.json
-dbgraph html prod-schema.json --open
+dbsight export "$PROD_READONLY_URL" -f schema -o prod-schema.json
+dbsight html prod-schema.json --open
 
 # Diagrama ER para a documentação (o GitHub renderiza Mermaid nativamente)
-dbgraph export app.db -f mermaid --no-columns > docs/schema.mmd
+dbsight export app.db -f mermaid --no-columns > docs/schema.mmd
 
 # Graphviz
-dbgraph export app.db -f dot | dot -Tsvg -o schema.svg
+dbsight export app.db -f dot | dot -Tsvg -o schema.svg
 ```
 
 ## O grafo interativo
@@ -128,13 +129,13 @@ Clique em qualquer tabela para abrir os detalhes: problemas com SQL pronto para
 copiar, colunas (`PK`, `FK` e `FK?` para inferidas), o que ela referencia, quem a
 referencia e seus índices.
 
-<img src="docs/images/table-details.png" alt="Painel de detalhes da tabela orders, listando um índice faltando, um tipo incompatível e um índice redundante, cada um com o SQL sugerido" width="100%">
+<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/table-details.png" alt="Painel de detalhes da tabela orders, listando um índice faltando, um tipo incompatível e um índice redundante, cada um com o SQL sugerido" width="100%">
 
 As linhas tracejadas amarelas são **relações inferidas**: colunas que parecem
 chave estrangeira mas não têm constraint. Aqui, `wishlists` parece órfã, mas suas
 colunas apontam para `users` e `products`:
 
-<img src="docs/images/inferred-relations.png" alt="A tabela wishlists ligada a users e products por linhas tracejadas, com sugestões para criar as chaves estrangeiras que faltam" width="100%">
+<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/inferred-relations.png" alt="A tabela wishlists ligada a users e products por linhas tracejadas, com sugestões para criar as chaves estrangeiras que faltam" width="100%">
 
 O que dá para fazer nele:
 
@@ -142,19 +143,19 @@ O que dá para fazer nele:
 - **Layouts**: por força (padrão, agrupa os clusters), hierarquia, por número de conexões e grade.
 - **Filtros**: mostrar/esconder relações inferidas e tabelas órfãs, ou só tabelas com problemas.
 - **Clicar num problema** na lateral destaca todas as tabelas envolvidas.
-- **Links diretos**: `dbgraph.html#table=orders` abre com `orders` selecionada. Útil em tickets.
+- **Links diretos**: `dbsight.html#table=orders` abre com `orders` selecionada. Útil em tickets.
 - **Exportar PNG** do grafo inteiro.
 
 ## O relatório no terminal
 
-<img src="docs/images/terminal-report.png" alt="Saída do dbgraph report no terminal, listando os achados por severidade" width="720">
+<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/terminal-report.png" alt="Saída do dbsight report no terminal, listando os achados por severidade" width="720">
 
-## O que o dbgraph verifica
+## O que o dbsight verifica
 
 | Regra | Severidade | O que significa | Correção sugerida |
 |---|---|---|---|
 | `no-primary-key` | 🔴 alta | Tabela sem chave primária. Duplicatas, updates não confiáveis, quebra replicação lógica e ORMs. | `ADD PRIMARY KEY` |
-| `orphan-table` | 🔴 alta → 🟡 baixa | Nenhuma FK entrando ou saindo. **Alta** se também está vazia (provavelmente morta), **média** se tem dados ou está vazia mas em uso (no PostgreSQL o dbgraph lê `pg_stat_user_tables`, então uma tabela de fila não é chamada de morta), **baixa** se as colunas sugerem relações (veja `inferred-relation`). | `DROP TABLE` (vazias e sem uso), depois de conferir |
+| `orphan-table` | 🔴 alta → 🟡 baixa | Nenhuma FK entrando ou saindo. **Alta** se também está vazia (provavelmente morta), **média** se tem dados ou está vazia mas em uso (no PostgreSQL o dbsight lê `pg_stat_user_tables`, então uma tabela de fila não é chamada de morta), **baixa** se as colunas sugerem relações (veja `inferred-relation`). | `DROP TABLE` (vazias e sem uso), depois de conferir |
 | `fk-without-index` | 🟠 média (🟡 baixa abaixo de 1.000 linhas) | Colunas da FK sem índice: JOIN lento e varredura completa a cada `DELETE` na tabela pai. Índices parciais só contam quando apenas excluem `NULL`. | `CREATE INDEX` |
 | `inferred-relation` | 🟠 média | `user_id` aponta para `users` pelo nome, mas não existe constraint. Registros órfãos se acumulam em silêncio. | `ADD CONSTRAINT ... FOREIGN KEY` |
 | `fk-type-mismatch` | 🟠 média | Os dois lados da relação têm tipos diferentes (`INTEGER` → `BIGINT`, `VARCHAR` → `BIGINT`). Cast implícito, índice não usado, overflow. | `ALTER COLUMN ... TYPE` |
@@ -177,13 +178,13 @@ GitHub Actions rodando suas migrations num banco descartável:
 ```yaml
 - name: Verificar schema do banco
   run: |
-    pip install "git+https://github.com/LdevM/dbgraph.git" psycopg[binary]
-    dbgraph report "$DATABASE_URL" --fail-on high -v
-    dbgraph html "$DATABASE_URL" -o dbgraph.html
+    pip install "dbsight[postgres]"
+    dbsight report "$DATABASE_URL" --fail-on high -v
+    dbsight html "$DATABASE_URL" -o dbsight.html
 - uses: actions/upload-artifact@v4
   with:
-    name: dbgraph
-    path: dbgraph.html
+    name: dbsight
+    path: dbsight.html
 ```
 
 `--fail-on` aceita `high`, `medium`, `low` ou `info`. Use `--ignore` para regras
@@ -191,7 +192,7 @@ que não fazem sentido no seu projeto.
 
 ## Privacidade e segurança
 
-- O dbgraph **lê apenas metadados** do catálogo do banco (tabelas, colunas, chaves,
+- O dbsight **lê apenas metadados** do catálogo do banco (tabelas, colunas, chaves,
   índices). Ele não lê as suas linhas. A contagem de linhas vem das estatísticas do
   catálogo no PostgreSQL e no MySQL (mais os contadores de leitura/escrita de `pg_stat_user_tables`
   no PostgreSQL); no SQLite ele roda `COUNT(*)`. Use `--no-stats` para pular.
@@ -210,34 +211,34 @@ que não fazem sentido no seu projeto.
 
 ## Roadmap
 
-Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](CONTRIBUTING.md):
+Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md):
 
 - [ ] Usar estatísticas reais de uso (`pg_stat_user_tables`, `pg_stat_user_indexes`) para achar **índices não usados e tabelas nunca lidas**
 - [ ] Tamanho das tabelas em disco e tamanho do nó pelo tamanho
 - [ ] Diff entre dois snapshots ("o que mudou nesta migration?")
 - [ ] Views e materialized views como nós do grafo
-- [ ] Arquivo de configuração (`dbgraph.toml`) para limites e regras ignoradas
-- [ ] Publicar no PyPI e uma imagem Docker
+- [ ] Arquivo de configuração (`dbsight.toml`) para limites e regras ignoradas
+- [ ] Imagem Docker
 
 ## Uso de IA
 
-O dbgraph é desenvolvido com auxílio de IA ([Claude](https://claude.com), da Anthropic), e os commits
+O dbsight é desenvolvido com auxílio de IA ([Claude](https://claude.com), da Anthropic), e os commits
 feitos com ela levam a linha `Co-Authored-By: Claude`. Toda mudança é revisada por um mantenedor e
 coberta pelos testes e pelo CI, incluindo execuções contra servidores PostgreSQL e MySQL reais.
 As regras foram conferidas num banco de produção real: foi assim que encontramos e corrigimos falsos
 positivos com índices parciais e de expressão.
 
 Contribuições feitas com ajuda de IA também são bem-vindas, desde que você tenha revisado, rodado e
-entendido o que está enviando (veja o [CONTRIBUTING.md](CONTRIBUTING.md#ai-assisted-contributions)).
+entendido o que está enviando (veja o [CONTRIBUTING.md](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md#ai-assisted-contributions)).
 
 ## Como contribuir
 
 Contribuições de qualquer tamanho são bem-vindas: novas regras, suporte e correções
 para outros bancos, melhorias na interface, traduções, documentação. Comece pelo
-[CONTRIBUTING.md](CONTRIBUTING.md); adicionar uma regra é uma função e um teste.
+[CONTRIBUTING.md](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md); adicionar uma regra é uma função e um teste.
 
 ## Licença
 
-[MIT](LICENSE). O HTML gerado embute o [Cytoscape.js](https://js.cytoscape.org/) e o
+[MIT](https://github.com/LdevM/dbsight/blob/main/LICENSE). O HTML gerado embute o [Cytoscape.js](https://js.cytoscape.org/) e o
 [fCoSE](https://github.com/iVis-at-Bilkent/cytoscape.js-fcose), também MIT
-([avisos](src/dbgraph/static/vendor/THIRD_PARTY_LICENSES.md)).
+([avisos](https://github.com/LdevM/dbsight/blob/main/src/dbsight/static/vendor/THIRD_PARTY_LICENSES.md)).

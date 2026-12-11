@@ -1,6 +1,6 @@
 # Third-party licenses
 
-dbgraph embeds these MIT-licensed libraries in every generated HTML file.
+dbsight embeds these MIT-licensed libraries in every generated HTML file.
 
 ## cytoscape 3.35.1
 

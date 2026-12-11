@@ -1,4 +1,4 @@
-"""Build the bundled demo database (SQLite) used by ``dbgraph demo``, the
+"""Build the bundled demo database (SQLite) used by ``dbsight demo``, the
 README screenshots and the test-suite."""
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ ROW_COUNTS = {
 
 
 def demo_sql() -> str:
-    return resources.files("dbgraph").joinpath("demo.sql").read_text(encoding="utf-8")
+    return resources.files("dbsight").joinpath("demo.sql").read_text(encoding="utf-8")
 
 
 def _value(col_type: str, col: str, i: int):
