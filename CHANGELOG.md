@@ -9,6 +9,26 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Live demo on GitHub Pages (https://ldevm.github.io/dbsight/), rebuilt on every release by `.github/workflows/pages.yml`.
+- Reports that scale to big schemas. In text and Markdown, a rule that fires 2+ times at a severity is folded
+  into one block: without `-v` one line plus the list of tables; with `-v` the explanation once, then one SQL script to
+  copy where each fix ends with what is specific to it as a comment (findings without a fix are listed with
+  it instead; a comment all fixes share is said once).
+  `--no-fold` brings back one entry per finding.
+- A "start here" list at the top of `report`: the 5 fixes to make first, as a suggestion (worst severity,
+  then findings with a SQL fix, then the biggest tables by size, rows and reads). Info findings and fixes that
+  drop something are left out, at most 2 per rule. `--top N` changes the size, `--top 0` hides it.
+- `report --group-by severity|rule|table`. By table, the rules are explained once at the end; findings about
+  several tables (`circular-dependency`, `isolated-cluster`) get their own group.
+- `--explain RULE` (repeatable, comma separated, `all` = `-v`) explains and shows the SQL fix of some rules only.
+- `--min-severity SEVERITY` hides less severe findings from text and Markdown; a `Hidden:` line still counts
+  them, and `--fail-on` still sees them.
+- `[report]` section in `dbsight.toml` (`group-by`, `top`, `explain`, `min-severity`, `fold`), validated like
+  the rest of the file; the command line wins.
+- `dbsight diff` folds new and resolved findings the same way (Markdown keeps one collapsed block per rule, so
+  PR comments stay short) and takes `--explain`, `--min-severity` and `--fold/--no-fold`.
+- Findings have a short `subject` (e.g. `orders(user_id)`) and `facts` (what only this finding says, e.g.
+  `~9,000 rows`), and each rule a generic text (`RULE_DOCS`). JSON reports and diffs add a `rules` map with
+  the text of the rules that fired; otherwise JSON is unchanged and ignores the layout options.
 
 ## [0.2.0] - 2026-12-11
 

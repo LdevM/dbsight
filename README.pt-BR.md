@@ -42,6 +42,7 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 - 🪟 **Views e materialized views** como nós próprios, ligadas às tabelas e views que leem (pelo catálogo do banco, nunca no chute), com a definição SQL nos detalhes.
 - 🧠 **Relações inferidas**: encontra colunas `<coisa>_id` que apontam para uma tabela `<coisas>` sem FK, e desenha como linha tracejada.
 - 📄 **Um único arquivo HTML autocontido**: funciona offline, sem servidor, fácil de anexar num ticket ou PR.
+- 📚 **Relatórios que escalam**: num schema grande, uma regra que dispara 40 vezes vira um bloco só (a explicação uma vez, a lista, um script SQL), com uma lista "comece por aqui" das primeiras correções, `--group-by rule|table`, `--explain REGRA` e `--min-severity`. Veja [O relatório no terminal](#o-relatório-no-terminal).
 - 🤖 **Pronto para CI**: `dbsight report --fail-on high` quebra o build quando alguém cria uma tabela sem chave primária.
 - ⚙️ **Configuração do projeto**: limites, regras ignoradas (no geral ou por tabela) e opções padrão em `dbsight.toml` ou `pyproject.toml`; os relatórios sempre listam o que foi ignorado. Veja [Configuração](#configuração-dbsighttoml).
 - 🔀 **Diff de schema**: `dbsight diff` mostra o que uma migration adicionou, removeu ou alterou, e quais achados ela trouxe ou resolveu, em texto, comentário de PR em Markdown ou JSON.
@@ -96,9 +97,9 @@ dbsight html --open
 | Comando | O que faz |
 |---|---|
 | `dbsight html [URL]` | Gera o grafo interativo (`dbsight.html` por padrão). `--open` abre no navegador. |
-| `dbsight report [URL]` | Mostra os achados. `-v` explica cada um e mostra o SQL da correção. `-f markdown\|json` para outros formatos. `--fail-on SEVERIDADE` sai com código 1 se houver achado dessa severidade ou pior. |
+| `dbsight report [URL]` | Mostra os achados. `-v` explica cada um e mostra o SQL da correção. `-f markdown\|json` para outros formatos. `--fail-on SEVERIDADE` sai com código 1 se houver achado dessa severidade ou pior. Opções de layout abaixo. |
 | `dbsight export [URL]` | `-f mermaid` (diagrama ER), `dot` (Graphviz), `json` (relatório completo) ou `schema` (snapshot para analisar depois, sem conexão). |
-| `dbsight diff ANTES [DEPOIS]` | Compara dois schemas (snapshot, URL ou arquivo SQLite, em qualquer combinação; `DEPOIS` usa `$DATABASE_URL` por padrão): tabelas, colunas, chaves primárias, foreign keys, índices e views adicionados, removidos ou alterados, mais os achados que a mudança trouxe ou resolveu. `-f markdown\|json`, `-v` e `--fail-on SEVERIDADE` (só achados *novos* contam). Veja [Revisando migrations](#revisando-migrations-diff-de-schema). |
+| `dbsight diff ANTES [DEPOIS]` | Compara dois schemas (snapshot, URL ou arquivo SQLite, em qualquer combinação; `DEPOIS` usa `$DATABASE_URL` por padrão): tabelas, colunas, chaves primárias, foreign keys, índices e views adicionados, removidos ou alterados, mais os achados que a mudança trouxe ou resolveu. `-f markdown\|json`, `-v`, `--explain`, `--min-severity`, `--no-fold` e `--fail-on SEVERIDADE` (só achados *novos* contam). Veja [Revisando migrations](#revisando-migrations-diff-de-schema). |
 | `dbsight init` | Cria um `dbsight.toml` inicial com todas as opções comentadas (`--force` sobrescreve). Veja [Configuração](#configuração-dbsighttoml). |
 | `dbsight demo` | Cria um banco de exemplo com problemas plantados e abre o grafo dele. |
 
@@ -114,6 +115,17 @@ Opções comuns a `html`, `report` e `export` (`diff` também aceita todas, meno
 | `--config CAMINHO` | Lê as opções deste arquivo em vez do `dbsight.toml` / `pyproject.toml` mais próximo. |
 | `--no-config` | Ignora qualquer arquivo de configuração. |
 
+Layout do `report` (texto e Markdown; o JSON sempre traz todos os achados). O `diff` também
+aceita `--explain`, `--min-severity` e `--fold/--no-fold`:
+
+| Opção | Descrição |
+|---|---|
+| `--group-by severity\|rule\|table` | Lista os achados por severidade (padrão), por regra, ou por tabela (aí as regras são explicadas uma vez no fim). |
+| `--top N` | Tamanho da lista "comece por aqui" (padrão 5, `0` esconde). Aparece quando o relatório tem mais achados que isso. |
+| `--explain REGRA` | Explicação e SQL de correção só dessas regras, como um `-v` para parte do relatório. Pode repetir ou separar por vírgula; `all` = `-v`. |
+| `--min-severity SEVERIDADE` | Esconde os achados menos graves. Eles continuam contados (`Hidden: 12 low · 3 info`), e o `--fail-on` continua vendo todos. |
+| `--no-fold` | Lista cada achado separado (o layout antigo) em vez de um bloco por regra que dispara 2+ vezes. |
+
 ### Exemplos
 
 ```bash
@@ -122,6 +134,9 @@ dbsight html postgresql://localhost/erp -s public -s faturamento -x 'django_*' -
 
 # Relatório detalhado com os SQLs de correção, em Markdown para um PR ou wiki
 dbsight report mysql+pymysql://root@localhost/loja -f markdown -o relatorio-banco.md
+
+# Schema grande: só high e medium, por tabela, com o SQL dos índices faltando
+dbsight report "$DATABASE_URL" --min-severity medium --group-by table --explain fk-without-index
 
 # Tire um snapshot da produção uma vez e analise em qualquer lugar (sem conexão depois)
 dbsight export "$PROD_READONLY_URL" -f schema -o prod-schema.json
@@ -158,6 +173,13 @@ views = true                      # false = --no-views
 stats = true                      # false = --no-stats
 fail-on = "high"                  # report e diff
 
+[report]                          # layout dos relatórios em texto e Markdown
+group-by = "severity"             # ou "rule", "table"
+top = 5                           # lista "comece por aqui"; 0 esconde
+explain = ["fk-without-index"]    # como --explain; ["all"] = sempre -v
+min-severity = "low"              # esconde os achados info (continuam contados)
+fold = true                       # false = --no-fold
+
 [diff]
 with-stats = false
 
@@ -181,8 +203,8 @@ rule = "*"                        # todas as regras, só nessas tabelas
 tables = ["legacy_*"]
 ```
 
-- **A linha de comando sempre ganha**: `-s` e `--fail-on` substituem o valor do arquivo; `-x` e
-  `--ignore` somam a ele. `dbsight demo` nunca lê arquivo de configuração.
+- **A linha de comando sempre ganha**: `-s`, `--fail-on`, `--explain` e as outras opções de `[report]`
+  substituem o valor do arquivo; `-x` e `--ignore` somam a ele. `dbsight demo` nunca lê arquivo de configuração.
 - **Erro é erro, não silêncio**: chave desconhecida, regra que não existe ou valor do tipo errado
   param o dbsight com o arquivo, a chave e uma dica
   (`dbsight.toml: [thresholds] wide-table-colums: unknown key (did you mean wide-table-columns?)`).
@@ -233,7 +255,30 @@ O que dá para fazer nele:
 
 ## O relatório no terminal
 
-<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/terminal-report.png" alt="Saída do dbsight report no terminal, listando os achados por severidade" width="720">
+<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/terminal-report.png" alt="Saída do dbsight report no terminal: uma lista comece-por-aqui com cinco correções, depois os achados por severidade, com os repetidos agrupados numa linha por regra" width="720">
+
+Feito para schemas grandes, onde uma regra pode disparar dezenas de vezes:
+
+- **Achados repetidos são agrupados**: quando uma regra dispara 2+ vezes numa severidade, vira um bloco só.
+  Sem `-v` é uma linha mais a lista de tabelas (`MEDIUM Foreign keys without an index (3)` seguido de
+  `order_items(product_id), order_items(order_id), …`). Com `-v` a explicação vem uma vez, depois **um único
+  script SQL** para copiar, cada correção terminando com o que é só dela
+  (`CREATE INDEX … ("order_id");  -- references orders, ~14,000 rows`); achados sem correção viram uma lista
+  do mesmo jeito. O Markdown faz o mesmo.
+  `--no-fold` volta a uma entrada por achado.
+- **Comece por aqui**: as primeiras correções a fazer, como sugestão: severidade mais alta primeiro, depois
+  os achados com SQL de correção, depois as maiores tabelas (tamanho em disco, linhas, leituras). Correções
+  que apagam algo (`DROP TABLE`, `DROP INDEX`) nunca entram ali, e no máximo 2 vêm da mesma regra.
+- **Menos para ler quando você quiser**: `--min-severity medium` esconde o resto mas continua contando,
+  `--explain fk-without-index` explica só essa regra, e `--group-by table` junta os achados de cada tabela
+  (útil para entregar a lista a quem cuida delas).
+
+```
+  HIGH   Tables without a primary key (2)  no-primary-key
+         audit_log, import_tmp
+  MEDIUM Foreign keys without an index (3)  fk-without-index
+         order_items(product_id), order_items(order_id), orders(shipping_address_id)
+```
 
 ## O que o dbsight verifica
 
@@ -321,7 +366,8 @@ Um comentário fica assim:
   - ➕ column `phone` VARCHAR(20)
 
 ### New findings (1): 🟠 1 medium
-(cada um com a explicação e o SQL de correção)
+(cada um recolhido, com a explicação e o SQL de correção; uma regra que
+ dispara 2+ vezes vira um bloco com um único script SQL)
 ```
 
 Como a comparação funciona:
@@ -382,9 +428,9 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
 - [x] Diff entre dois snapshots ("o que mudou nesta migration?")
 - [x] Views e materialized views como nós do grafo
 - [x] Arquivo de configuração (`dbsight.toml`) para limites e regras ignoradas
-- [ ] **Relatórios que escalam para schemas grandes**: `report --group-by rule|table`, achados repetidos
-  agrupados num bloco só (uma explicação e depois a lista de correções), um resumo de "principais ações" para
-  começar e um `-v` mais fino (ex.: só para algumas regras)
+- [x] **Relatórios que escalam para schemas grandes**: `report --group-by rule|table`, achados repetidos
+  agrupados num bloco só (uma explicação e depois a lista de correções), uma lista "comece por aqui" de
+  correções, `--explain REGRA` e `--min-severity`
 - [ ] **Contexto para assistentes de IA** (`dbsight context`): um resumo compacto em Markdown para colar no
   Claude, Cursor, ChatGPT e afins: uma linha por tabela (colunas, chaves, linhas, tamanho), achados sem
   repetição com ids estáveis (`F12`) e o SQL de correção, mais os avisos que evitam conclusões erradas (idade
