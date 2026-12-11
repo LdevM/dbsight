@@ -9,7 +9,7 @@ Harassment, insults, and personal or political attacks are not tolerated.
 ## Reporting
 
 If you experience or witness unacceptable behavior, contact the maintainers
-privately at **[ADD A CONTACT EMAIL]**. All reports will be reviewed and
+privately at **db.graph.contac@gmail.com**. All reports will be reviewed and
 investigated promptly and fairly, and the privacy of the reporter will be respected.
 
 Maintainers may remove, edit or reject comments, commits, code, issues and other
