@@ -194,3 +194,18 @@ CREATE TABLE feature_flags (
     key VARCHAR(80) PRIMARY KEY,
     enabled BOOLEAN NOT NULL DEFAULT 0
 );
+
+-- Views show up as their own nodes, linked to what they read. The second one reads the first.
+CREATE VIEW order_totals AS
+SELECT o.id AS order_id, o.user_id, u.email, SUM(oi.quantity * oi.unit_price) AS items_total
+FROM orders o
+JOIN users u ON u.id = o.user_id
+JOIN order_items oi ON oi.order_id = o.id
+GROUP BY o.id, o.user_id, u.email;
+
+CREATE VIEW top_customers AS
+SELECT user_id, email, COUNT(*) AS orders, SUM(items_total) AS spent
+FROM order_totals
+GROUP BY user_id, email
+ORDER BY spent DESC
+LIMIT 100;

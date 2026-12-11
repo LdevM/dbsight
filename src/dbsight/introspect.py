@@ -11,7 +11,7 @@ from __future__ import annotations
 import fnmatch
 from collections.abc import Iterable
 
-from .model import Column, ForeignKey, Index, Schema, Table
+from .model import Column, ForeignKey, Index, Schema, Table, View
 
 
 class IntrospectionError(RuntimeError):
@@ -64,12 +64,14 @@ def introspect(
     schemas: list[str] | None = None,
     exclude: list[str] | None = None,
     stats: bool = True,
+    views: bool = True,
 ) -> Schema:
     """Connect to ``url`` and return the reflected schema.
 
     :param schemas: database schemas to read (default: the connection's default schema).
     :param exclude: glob patterns of table names to skip, e.g. ``["tmp_*", "django_*"]``.
     :param stats: also collect (estimated, when available) row counts.
+    :param views: also read views and materialized views, and what each one reads.
     """
     try:
         from sqlalchemy import create_engine, inspect, text
@@ -94,6 +96,7 @@ def introspect(
             default_schema = insp.default_schema_name
             target_schemas = schemas or [default_schema]
             tables: list[Table] = []
+            found_views: list[View] = []
 
             for schema_name in target_schemas:
                 # Tables of the default schema get unqualified ids ("users"),
@@ -103,11 +106,17 @@ def introspect(
                 names = [n for n in sorted(insp.get_table_names(schema=query_schema)) if not _excluded(n, exclude)]
                 if names:
                     tables.extend(_reflect_tables(insp, names, query_schema, qualifier, default_schema))
+                if views:
+                    found_views.extend(_reflect_views(insp, conn, text, query_schema, qualifier,
+                                                      default_schema, exclude))
 
             database = make_url(url).database
             if engine.dialect.name == "sqlite" and database:
                 database = database.replace("\\", "/").rsplit("/", 1)[-1]
-            schema = Schema(tables=tables, dialect=engine.dialect.name, database=database)
+            schema = Schema(tables=tables, dialect=engine.dialect.name, database=database,
+                            views=found_views, views_included=views)
+            if found_views:
+                _view_dependencies(conn, schema, default_schema, text)
             if stats:
                 _collect_stats(conn, schema, default_schema, text)
             return schema
@@ -119,11 +128,11 @@ def introspect(
         engine.dispose()
 
 
-def _multi(insp, method: str, names: list[str], schema, default):
+def _multi(insp, method: str, names: list[str], schema, default, **kw):
     """Batched reflection (one catalog query for all tables instead of one per
     table, a huge win over the network). Returns {table_name: result}."""
     try:
-        res = getattr(insp, method)(schema=schema, filter_names=names)
+        res = getattr(insp, method)(schema=schema, filter_names=names, **kw)
     except NotImplementedError:
         return {}
     return {key[1]: val for key, val in res.items()} if res else {}
@@ -155,6 +164,217 @@ def _index_from_reflection(ix: dict) -> Index | None:
     )
 
 
+def _columns(cols: list[dict], pk_cols: list[str] = ()) -> list[Column]:
+    return [
+        Column(
+            name=c["name"],
+            type=_type_name(c["type"]),
+            nullable=bool(c.get("nullable", True)),
+            primary_key=c["name"] in pk_cols,
+            default=str(c["default"]) if c.get("default") is not None else None,
+            comment=c.get("comment"),
+        )
+        for c in cols
+    ]
+
+
+def _view_columns(cols: list[dict]) -> list[Column]:
+    columns = _columns(cols)
+    for c in columns:
+        if c.type == "NULL":  # SQLite: a computed column has no declared type
+            c.type = ""
+    return columns
+
+
+def _reflect_views(insp, conn, text, query_schema, qualifier, default_schema, exclude) -> list[View]:
+    from sqlalchemy.engine.reflection import ObjectKind
+
+    def names(method: str) -> list[str]:
+        try:
+            # Name the schema: without one, PostgreSQL lists every view on the search_path
+            # (Supabase's includes "extensions", whose views would pass for public ones).
+            found = getattr(insp, method)(schema=query_schema or default_schema)
+        except NotImplementedError:  # only PostgreSQL has materialized views
+            return []
+        return [n for n in sorted(found) if not _excluded(n, exclude)]
+
+    plain, materialized = names("get_view_names"), names("get_materialized_view_names")
+    if not plain and not materialized:
+        return []
+    every = plain + materialized
+    args = (every, query_schema, default_schema)
+    kind = ObjectKind.ANY_VIEW
+    try:
+        all_cols = _multi(insp, "get_multi_columns", *args, kind=kind)
+    except Exception:  # one view that no longer compiles fails the whole batch
+        conn.rollback()
+        all_cols = {}
+        for vname in every:
+            try:
+                all_cols[vname] = insp.get_columns(vname, schema=query_schema)
+            except Exception:
+                conn.rollback()
+    all_comments = _multi(insp, "get_multi_table_comment", *args, kind=kind)
+    all_ixs = _multi(insp, "get_multi_indexes", materialized, query_schema, default_schema,
+                     kind=ObjectKind.MATERIALIZED_VIEW) if materialized else {}
+    definitions = _view_definitions(insp, conn, text, every, query_schema)
+
+    views = []
+    for vname in every:
+        views.append(
+            View(
+                name=vname,
+                schema=qualifier,
+                materialized=vname in materialized,
+                columns=_view_columns(all_cols.get(vname) or []),
+                definition=definitions.get(vname),
+                comment=(all_comments.get(vname) or {}).get("text"),
+                indexes=[ix for ix in map(_index_from_reflection, all_ixs.get(vname) or []) if ix],
+            )
+        )
+    return views
+
+
+def _view_definitions(insp, conn, text, names: list[str], query_schema) -> dict[str, str]:
+    if insp.dialect.name in ("mysql", "mariadb"):
+        # SHOW CREATE VIEW (what the inspector uses) adds the DEFINER user and options.
+        # MySQL qualifies every name with the database: drop the view's own, or the same
+        # view in databases with different names (CI vs production) would look different.
+        rows = conn.execute(
+            text("SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS "
+                 "WHERE TABLE_SCHEMA = COALESCE(:s, DATABASE())"),
+            {"s": query_schema},
+        )
+        return {name: definition.replace(f"`{db}`.", "").strip()
+                for db, name, definition in rows if definition}
+    if insp.dialect.name == "postgresql":  # one query instead of one per view
+        rows = conn.execute(
+            text("SELECT c.relname, pg_get_viewdef(c.oid) FROM pg_class c "
+                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                 "WHERE c.relkind IN ('v', 'm') AND n.nspname = COALESCE(:s, current_schema())"),
+            {"s": query_schema},
+        )
+        return {name: definition.strip() for name, definition in rows if definition}
+    out = {}
+    for name in names:
+        try:
+            definition = insp.get_view_definition(name, schema=query_schema)
+        except Exception:  # e.g. no permission to read it: the view still shows up
+            continue
+        if definition:
+            out[name] = str(definition).strip()
+    return out
+
+
+VIEW_DEPS_NOTE = ("View dependencies were left out: this {} server has no "
+                  "information_schema.VIEW_TABLE_USAGE (MySQL 8.0.13 or later has it).")
+
+
+def _view_dependencies(conn, schema: Schema, default_schema, text) -> None:
+    """Fill ``View.depends_on`` from the database's own catalog. Nothing is guessed:
+    where the catalog can't tell, the view is left without dependencies."""
+    deps: dict[str, set[str]] = {}
+    dialect = schema.dialect
+    if dialect == "postgresql":
+        nsps = sorted({v.schema or default_schema for v in schema.views})
+        # A view is a rewrite rule; pg_depend records every relation the rule reads.
+        rows = conn.execute(
+            text(
+                "SELECT DISTINCT vn.nspname, v.relname, dn.nspname, d.relname "
+                "FROM pg_rewrite r JOIN pg_class v ON v.oid = r.ev_class "
+                "JOIN pg_namespace vn ON vn.oid = v.relnamespace "
+                "JOIN pg_depend dep ON dep.objid = r.oid AND dep.classid = 'pg_rewrite'::regclass "
+                "AND dep.refclassid = 'pg_class'::regclass "
+                "JOIN pg_class d ON d.oid = dep.refobjid JOIN pg_namespace dn ON dn.oid = d.relnamespace "
+                "WHERE v.relkind IN ('v', 'm') AND d.oid <> v.oid AND d.relkind IN ('r', 'p', 'v', 'm', 'f') "
+                "AND vn.nspname = ANY(:nsps)"
+            ),
+            {"nsps": nsps},
+        )
+        for vn, v, dn, d in rows:
+            deps.setdefault(_key(vn, v, default_schema), set()).add(_key(dn, d, default_schema))
+    elif dialect in ("mysql", "mariadb"):
+        try:
+            rows = conn.execute(
+                text("SELECT VIEW_SCHEMA, VIEW_NAME, TABLE_SCHEMA, TABLE_NAME "
+                     "FROM information_schema.VIEW_TABLE_USAGE")
+            ).all()
+        except Exception:
+            conn.rollback()
+            schema.notes.append(VIEW_DEPS_NOTE.format(dialect))
+            return
+        for vs, v, ts, t in rows:
+            deps.setdefault(_key(vs, v, default_schema), set()).add(_key(ts, t, default_schema))
+    elif dialect == "sqlite":
+        deps = _sqlite_view_dependencies(conn, schema, text)
+    else:
+        schema.notes.append(f"View dependencies aren't read for {dialect} yet: views show up without links.")
+        return
+    for v in schema.views:
+        v.depends_on = sorted(deps.get(v.id, set()) - {v.id})
+
+
+def _sqlite_view_dependencies(conn, schema: Schema, text) -> dict[str, set[str]]:
+    """SQLite keeps no dependency catalog, but its authorizer reports every table read
+    while compiling a query. Compiling ``SELECT * FROM view`` would also report what the
+    views it reads read (they are expanded inline), so it is compiled in an in-memory
+    copy of the schema where every other view is an empty table with the same columns:
+    then only what the view reads directly shows up. The database itself is only read.
+    Only the main database is covered."""
+    import sqlite3
+
+    def q(name: str) -> str:
+        return '"' + name.replace('"', '""') + '"'
+
+    objects = conn.execute(
+        text(
+            "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'view') "
+            "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'")
+    ).all()
+    view_sql = {name: sql for kind, name, sql in objects if kind == "view" and sql}
+    names = {name.lower(): name for _, name, _ in objects}
+    shadow = sqlite3.connect(":memory:")
+    try:
+        for _, name, _ in objects:
+            try:
+                cols = [r[1] for r in conn.execute(text(f"PRAGMA table_xinfo({q(name)})")).all()]
+            except Exception:  # a view that no longer compiles
+                cols = []
+            shadow.execute(f"CREATE TABLE {q(name)} ({', '.join(q(c) for c in cols or ['_'])})")
+        deps: dict[str, set[str]] = {}
+        read: set[str] = set()
+        collecting = [False]
+
+        def authorizer(action, arg1, arg2, db, source):
+            # The copy has only "main"; some SQLite versions (e.g. 3.46) pass None inside a view.
+            if collecting[0] and action == sqlite3.SQLITE_READ and arg1 and db in (None, "main"):
+                read.add(arg1.lower())
+            return sqlite3.SQLITE_OK
+
+        # Installed once: Python 3.10 can't remove an authorizer (set_authorizer(None) came in 3.11).
+        shadow.set_authorizer(authorizer)
+        for v in schema.views:
+            if v.schema is not None or v.name not in view_sql:
+                continue
+            read.clear()
+            shadow.execute(f"DROP TABLE IF EXISTS {q(v.name)}")
+            try:
+                shadow.execute(view_sql[v.name])
+                collecting[0] = True
+                shadow.execute(f"EXPLAIN SELECT * FROM {q(v.name)}").fetchall()  # compiles only
+            except sqlite3.Error:  # a broken view (e.g. a table it reads was dropped)
+                continue
+            finally:
+                collecting[0] = False
+                shadow.execute(f"DROP VIEW IF EXISTS {q(v.name)}")
+                cols = [c.name for c in v.columns] or ["_"]
+                shadow.execute(f"CREATE TABLE {q(v.name)} ({', '.join(q(c) for c in cols)})")
+            deps[v.id] = {names[r] for r in read if r in names and r != v.name.lower()}
+        return deps
+    finally:
+        shadow.close()
+
+
 def _reflect_tables(insp, names: list[str], query_schema, qualifier, default_schema) -> list[Table]:
     args = (names, query_schema, default_schema)
     all_cols = _multi(insp, "get_multi_columns", *args)
@@ -167,17 +387,7 @@ def _reflect_tables(insp, names: list[str], query_schema, qualifier, default_sch
     tables = []
     for tname in names:
         pk_cols = list((all_pks.get(tname) or {}).get("constrained_columns") or [])
-        columns = [
-            Column(
-                name=c["name"],
-                type=_type_name(c["type"]),
-                nullable=bool(c.get("nullable", True)),
-                primary_key=c["name"] in pk_cols,
-                default=str(c["default"]) if c.get("default") is not None else None,
-                comment=c.get("comment"),
-            )
-            for c in all_cols.get(tname) or []
-        ]
+        columns = _columns(all_cols.get(tname) or [], pk_cols)
 
         fks = []
         for fk in all_fks.get(tname) or []:
@@ -241,6 +451,10 @@ def _collect_stats(conn, schema: Schema, default_schema, text) -> None:
             t.total_bytes = t.index_bytes = None
             for ix in t.indexes:
                 ix.scans = ix.size_bytes = None
+        for v in schema.views:
+            v.row_count = v.reads = v.total_bytes = v.index_bytes = None
+            for ix in v.indexes:
+                ix.scans = ix.size_bytes = None
     if dialect == "sqlite":
         _sqlite_sizes(conn, schema, text)
 
@@ -251,7 +465,8 @@ def _key(nsp: str, rel: str, default_schema) -> str:
 
 def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
     # Only the schemas being read: sizing every relation of a big catalog costs time.
-    nsps = sorted({t.schema or default_schema for t in schema.tables})
+    matviews = [v for v in schema.views if v.materialized]
+    nsps = sorted({t.schema or default_schema for t in [*schema.tables, *matviews]})
     # reltuples is -1 until the table is first analyzed. n_live_tup is only a
     # fallback when positive: it reads 0 after a statistics reset even for
     # populated tables, and "0 rows" would wrongly suggest a dead table.
@@ -269,7 +484,7 @@ def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
             "FROM pg_partition_tree(c.oid) p) ELSE pg_indexes_size(c.oid) END "
             "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
-            "WHERE c.relkind IN ('r', 'p') AND n.nspname = ANY(:nsps)"
+            "WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname = ANY(:nsps)"
         ),
         {"nsps": nsps},
     )
@@ -301,7 +516,7 @@ def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
             "FROM pg_partition_tree(ic.oid) p) ELSE pg_relation_size(ic.oid) END "
             "FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid "
             "JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE c.relkind IN ('r', 'p') AND n.nspname = ANY(:nsps)"
+            "WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname = ANY(:nsps)"
         ),
         {"nsps": nsps},
     )
@@ -321,6 +536,13 @@ def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
         for ix in t.indexes:
             ix.scans = scans.get((t.id, ix.name))
             ix.size_bytes = ix_sizes.get((t.id, ix.name))
+    for v in matviews:  # pg_stat_user_tables covers materialized views too
+        v.row_count = counts.get(v.id)
+        v.reads = reads.get(v.id)
+        v.total_bytes, v.index_bytes = sizes.get(v.id, (None, None))
+        for ix in v.indexes:
+            ix.scans = scans.get((v.id, ix.name))
+            ix.size_bytes = ix_sizes.get((v.id, ix.name))
 
 
 MYSQL_INDEX_STATS_NOTE = (

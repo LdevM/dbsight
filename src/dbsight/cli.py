@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import __version__
 from .analysis import RULES, SEVERITIES, analyze
-from .diff import STATS_RULES, diff, exclude_tables
+from .diff import STATS_RULES, diff, exclude_tables, without_views
 from .introspect import IntrospectionError, introspect
 from .model import Schema
 from .render import (
@@ -51,6 +51,11 @@ def load_schema(source: str | None, args) -> Schema:
 
 
 def _load_schema(source: str | None, args) -> Schema:
+    schema = _read_schema(source, args)
+    return without_views(schema) if args.no_views else schema
+
+
+def _read_schema(source: str | None, args) -> Schema:
     source = source or os.environ.get("DATABASE_URL")
     if not source:
         raise SystemExit("error: give a database URL (or set DATABASE_URL). Example:\n"
@@ -67,7 +72,7 @@ def _load_schema(source: str | None, args) -> Schema:
         source = f"sqlite:///{path.resolve()}"
     try:
         return introspect(source, schemas=args.schema or None, exclude=args.exclude or [],
-                          stats=not args.no_stats)
+                          stats=not args.no_stats, views=not args.no_views)
     except IntrospectionError as exc:
         raise SystemExit(f"error: {_mask(str(exc))}") from None
 
@@ -94,7 +99,9 @@ def _common(p: argparse.ArgumentParser, url: bool = True, stats: bool = True) ->
     p.add_argument("-s", "--schema", action="append", metavar="NAME",
                    help="database schema to read (repeatable; default: the default schema)")
     p.add_argument("-x", "--exclude", action="append", metavar="GLOB",
-                   help="skip tables matching a glob, e.g. -x 'django_*' (repeatable)")
+                   help="skip tables and views matching a glob, e.g. -x 'django_*' (repeatable)")
+    p.add_argument("--no-views", action="store_true",
+                   help="leave views and materialized views out")
     p.add_argument("--ignore", action="append", metavar="RULE", choices=RULE_NAMES,
                    help="don't report this rule (repeatable): " + ", ".join(RULE_NAMES))
     if stats:
@@ -184,7 +191,7 @@ def cmd_demo(args) -> int:
     build_demo_db(tmp)
     args.url = str(tmp)
     args.schema = args.exclude = args.ignore = None
-    args.no_stats = False
+    args.no_stats = args.no_views = False
     print(f"demo database: {tmp}", file=sys.stderr)
     return cmd_html(args)
 

@@ -81,6 +81,36 @@ class Table:
 
 
 @dataclass
+class View:
+    """A view or a materialized view. Kept apart from :class:`Table` so that table
+    rules (primary keys, foreign key indexes...) never apply to views."""
+
+    name: str
+    schema: str | None = None
+    materialized: bool = False
+    columns: list[Column] = field(default_factory=list)
+    definition: str | None = None  # the SELECT, as the database returns it
+    # Ids of the tables and views it reads directly (same format as Table.id). Ids that
+    # aren't in the schema (other schemas, excluded tables) are external dependencies.
+    depends_on: list[str] = field(default_factory=list)
+    comment: str | None = None
+    # Materialized views only: they hold data, so they have indexes, rows and a size.
+    indexes: list[Index] = field(default_factory=list)
+    row_count: int | None = None
+    reads: int | None = None  # sequential + index scans since the statistics were reset
+    total_bytes: int | None = None
+    index_bytes: int | None = None
+
+    @property
+    def id(self) -> str:
+        return f"{self.schema}.{self.name}" if self.schema else self.name
+
+    @property
+    def kind(self) -> str:
+        return "materialized view" if self.materialized else "view"
+
+
+@dataclass
 class Schema:
     tables: list[Table] = field(default_factory=list)
     dialect: str = "unknown"
@@ -90,11 +120,21 @@ class Schema:
     stats_days: float | None = None
     # Things introspection couldn't collect and why (e.g. a missing permission), for the user.
     notes: list[str] = field(default_factory=list)
+    views: list[View] = field(default_factory=list)
+    # Whether views were read at all: False for snapshots made before dbsight read views
+    # and with --no-views, so a diff doesn't report every view as added.
+    views_included: bool = False
 
     def table(self, table_id: str) -> Table | None:
         for t in self.tables:
             if t.id == table_id:
                 return t
+        return None
+
+    def view(self, view_id: str) -> View | None:
+        for v in self.views:
+            if v.id == view_id:
+                return v
         return None
 
     def to_dict(self) -> dict[str, Any]:
@@ -126,4 +166,13 @@ class Schema:
             database=data.get("database"),
             stats_days=data.get("stats_days"),
             notes=list(data.get("notes", [])),
+            views=[
+                View(
+                    **{k: v for k, v in d.items() if k not in ("columns", "indexes")},
+                    columns=[Column(**c) for c in d.get("columns", [])],
+                    indexes=[Index(**ix) for ix in d.get("indexes", [])],
+                )
+                for d in data.get("views", [])
+            ],
+            views_included=bool(data.get("views_included", False)),
         )
