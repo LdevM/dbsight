@@ -130,6 +130,9 @@ input[type=search]:focus { border-color: var(--accent); }
 #toast { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; z-index: 10; opacity: 0; transition: opacity .2s; pointer-events: none; }
 #toast.show { opacity: 1; }
 .foot .note { color: var(--medium); margin-bottom: 4px; }
+details.ignored { margin: 10px 0 4px; border-top: 1px solid var(--border); padding-top: 8px; }
+details.ignored summary { color: var(--muted); font-size: 12px; cursor: pointer; padding: 4px 10px; }
+details.ignored .item { opacity: .6; }
 .foot { padding: 8px 18px; border-top: 1px solid var(--border); color: var(--faint); font-size: 11px; }
 .foot a { color: var(--muted); }
 </style>
@@ -249,7 +252,7 @@ input[type=search]:focus { border-color: var(--accent); }
   else $("#t-views").style.display = "none";
   document.querySelectorAll(".if-views").forEach((el) => { if (!nViews) el.style.display = "none"; });
   document.querySelectorAll(".if-matviews").forEach((el) => { if (!VIEWS.some((v) => v.materialized)) el.style.display = "none"; });
-  $("#foot").innerHTML = (DATA.meta.notes || []).map((n) => `<div class="note">${esc(n)}</div>`).join("") + `Generated ${esc(DATA.meta.generated_at)} · <a href="${esc(DATA.meta.repo)}" target="_blank" rel="noopener">dbsight ${esc(DATA.meta.version)}</a>`;
+  $("#foot").innerHTML = (DATA.meta.notes || []).map((n) => `<div class="note">${esc(n)}</div>`).join("") + (DATA.meta.config ? `Config ${esc(DATA.meta.config)} · ` : "") + `Generated ${esc(DATA.meta.generated_at)} · <a href="${esc(DATA.meta.repo)}" target="_blank" rel="noopener">dbsight ${esc(DATA.meta.version)}</a>`;
   $("#table-names").innerHTML = ALL.map((t) => `<option value="${esc(t.id)}">`).join("");
 
   // ---------- graph ----------
@@ -511,13 +514,24 @@ input[type=search]:focus { border-color: var(--accent); }
   function renderSevChips() {
     $("#sev-chips").innerHTML = SEV.map((s) => `<span class="chip ${sevOn.has(s) ? "" : "off"}" data-sev="${s}"><i class="dot ${s}"></i>${SEV_LABEL[s]} ${S.findings[s]}</span>`).join("");
   }
+  // findings hidden by dbsight.toml or --ignore: listed apart, so nobody forgets them
+  const IGNORED = DATA.ignored || [];
+  const ignoredBy = (f) => f.source === "cli" ? "--ignore" : (DATA.meta.config || f.source);
+  let ignoredOpen = false;
   function renderIssues() {
     const list = DATA.findings.filter((f) => sevOn.has(f.severity));
-    $("#issues").innerHTML = list.length ? list.map((f) => `
+    $("#issues").innerHTML = (list.length ? list.map((f) => `
       <div class="item" data-finding="${f.idx}">
         <div class="t"><i class="dot ${f.severity}"></i><span>${md(f.title)}</span></div>
         <div class="rule">${esc(f.rule)}</div>
-      </div>`).join("") : `<div class="empty">${DATA.findings.length ? "No issues for the selected severities." : "No issues found. Nice schema!"}</div>`;
+      </div>`).join("") : `<div class="empty">${DATA.findings.length ? "No issues for the selected severities." : "No issues found. Nice schema!"}</div>`)
+      + (IGNORED.length ? `<details class="ignored"${ignoredOpen ? " open" : ""}><summary>Ignored by configuration (${IGNORED.length})</summary>` + IGNORED.map((f, i) => `
+      <div class="item" data-ignored="${i}" title="${esc(f.detail)}">
+        <div class="t"><i class="dot ${f.severity}"></i><span>${md(f.title)}</span></div>
+        <div class="rule">${esc(f.rule)} · ${esc(f.reason ? `${f.reason} (${ignoredBy(f)})` : ignoredBy(f))}</div>
+      </div>`).join("") + "</details>" : "");
+    const d = $("#issues details.ignored");
+    if (d) d.addEventListener("toggle", () => { ignoredOpen = d.open; });
   }
   $("#sev-chips").addEventListener("click", (ev) => {
     const c = ev.target.closest("[data-sev]"); if (!c) return;
@@ -525,8 +539,9 @@ input[type=search]:focus { border-color: var(--accent); }
     renderSevChips(); renderIssues();
   });
   $("#issues").addEventListener("click", (ev) => {
-    const it = ev.target.closest("[data-finding]"); if (!it) return;
-    const f = DATA.findings[+it.dataset.finding];
+    const it = ev.target.closest("[data-finding], [data-ignored]"); if (!it) return;
+    const f = it.dataset.ignored !== undefined ? IGNORED[+it.dataset.ignored] : DATA.findings[+it.dataset.finding];
+    if (!f.table) return;
     document.querySelectorAll("#issues .item").forEach((el) => el.classList.toggle("active", el === it));
     if (f.tables.length <= 1) selectTable(f.table);
     else { selectTable(f.table, { center: false }); focusTables(f.tables); }

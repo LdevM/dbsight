@@ -21,7 +21,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .analysis import SEVERITIES, Finding, Report, analyze
+from .analysis import RULES, SEVERITIES, Finding, Ignore, IgnoredFinding, Report, Thresholds, analyze, rule_name
 from .model import Column, ForeignKey, Index, Schema, Table, View
 
 # Rules whose findings follow traffic and row counts, not the schema. They only
@@ -52,6 +52,8 @@ class SchemaDiff:
     old_label: str = "old"
     new_label: str = "new"
     notes: list[str] = field(default_factory=list)
+    ignored_findings: list[IgnoredFinding] = field(default_factory=list)  # new ones an ignore hid
+    config: str | None = None
 
     def tables(self, kind: str) -> list[str]:
         if kind == "changed":
@@ -77,6 +79,7 @@ class SchemaDiff:
             "new_findings": len(self.new_findings),
             "new_findings_by_severity": by_sev,
             "resolved_findings": len(self.resolved_findings),
+            "ignored_new_findings": len(self.ignored_findings),
         }
 
     def to_dict(self) -> dict:
@@ -93,7 +96,9 @@ class SchemaDiff:
             "changes": [asdict(c) for c in self.changes],
             "new_findings": [asdict(f) for f in self.new_findings],
             "resolved_findings": [asdict(f) for f in self.resolved_findings],
+            "ignored_new_findings": [i.to_dict() for i in self.ignored_findings],
             "notes": self.notes,
+            "config": self.config,
         }
 
 
@@ -404,15 +409,17 @@ def diff_findings(old: list[Finding], new: list[Finding]) -> tuple[list[Finding]
 # --------------------------------------------------------------------------- #
 
 
-def diff(old: Schema, new: Schema, ignore: Iterable[str] = (), with_stats: bool = False,
-         old_label: str = "old", new_label: str = "new") -> SchemaDiff:
+def diff(old: Schema, new: Schema, ignore: Iterable[str | Ignore] = (), with_stats: bool = False,
+         old_label: str = "old", new_label: str = "new", thresholds: Thresholds | None = None,
+         config: str | None = None) -> SchemaDiff:
     """Compare two schemas: structural changes plus new and resolved findings.
 
     Without ``with_stats``, row counts, usage counters and sizes are dropped from
     both sides first: they change with traffic, not with migrations, and a fresh
     CI database would otherwise make every new table look empty and unused.
     """
-    ignore = set(ignore)
+    ignore = list(ignore)
+    rules = RULES
     notes = []
     if old.views_included != new.views_included:
         side = "old" if not old.views_included else "new"
@@ -423,11 +430,16 @@ def diff(old: Schema, new: Schema, ignore: Iterable[str] = (), with_stats: bool 
         old, new = without_views(old), without_views(new)
     if not with_stats:
         old, new = strip_stats(old), strip_stats(new)
-        ignore |= set(STATS_RULES)
-    old_report, new_report = analyze(old, ignore=ignore), analyze(new, ignore=ignore)
+        rules = [r for r in RULES if rule_name(r) not in STATS_RULES]  # not run at all, not "ignored"
+    # The same config on both sides: thresholds are the project's, not the snapshot's.
+    old_report = analyze(old, rules, ignore=ignore, thresholds=thresholds)
+    new_report = analyze(new, rules, ignore=ignore, thresholds=thresholds)
     added, resolved = diff_findings(old_report.findings, new_report.findings)
+    hidden, _ = diff_findings([i.finding for i in old_report.ignored], [i.finding for i in new_report.ignored])
+    hidden_ids = {id(f) for f in hidden}
+    ignored = [i for i in new_report.ignored if id(i.finding) in hidden_ids]
     if old.dialect != new.dialect:
         notes.append(f"comparing {old.dialect} with {new.dialect}: column types and defaults are "
                      "written differently by each database, so many columns will show as changed")
     return SchemaDiff(old_report, new_report, diff_schemas(old, new), added, resolved,
-                      old_label, new_label, notes)
+                      old_label, new_label, notes, ignored, config)

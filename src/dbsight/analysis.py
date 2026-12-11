@@ -12,6 +12,7 @@ listing it in ``RULES``. See CONTRIBUTING.md.
 
 from __future__ import annotations
 
+import fnmatch
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -21,9 +22,38 @@ from .model import Index, Schema, Table, View
 
 SEVERITIES = ("high", "medium", "low", "info")
 
-# Thresholds; exposed so the CLI/tests can tweak them.
-WIDE_TABLE_COLUMNS = 40
-HUB_MIN_DEGREE = 8
+
+
+@dataclass
+class Thresholds:
+    """Limits the rules use; ``[thresholds]`` in dbsight.toml overrides them."""
+
+    wide_table_columns: int = 40  # wide-table: more columns than this
+    hub_min_degree: int = 8  # hub-table: at least this many relationships
+    min_stats_days: int = 7  # usage counters younger than this say too little to call anything unused
+    small_table_rows: int = 1000  # fk-without-index drops to low below this many rows
+    isolated_cluster_min_tables: int = 2  # isolated-cluster: islands at least this big
+
+
+@dataclass
+class Ignore:
+    """Hide findings of ``rule`` ("*" = every rule), on every table or only on tables
+    whose name or ``schema.name`` matches one of the ``tables`` globs."""
+
+    rule: str
+    tables: list[str] | None = None
+    reason: str | None = None
+    source: str = "cli"  # "cli" (--ignore) or the config file it came from
+
+    def matches(self, f: Finding) -> bool:
+        if self.rule not in ("*", f.rule):
+            return False
+        if self.tables is None:
+            return True
+        if not f.table:
+            return False
+        names = (f.table, f.table.rsplit(".", 1)[-1])
+        return any(fnmatch.fnmatchcase(n, p) for n in names for p in self.tables)
 
 
 @dataclass
@@ -48,12 +78,26 @@ class Finding:
 
 
 @dataclass
+class IgnoredFinding:
+    """A finding an ``Ignore`` hid; reports still list it so nobody forgets it's there."""
+
+    finding: Finding
+    source: str
+    reason: str | None = None
+
+    def to_dict(self) -> dict:
+        return {**asdict(self.finding), "source": self.source, "reason": self.reason}
+
+
+@dataclass
 class Report:
     schema: Schema
     edges: list[Edge]
     findings: list[Finding]
     components: list[list[str]]  # connected components (declared FKs), largest first
     degree: dict[str, int]  # declared relations per table (in + out, self refs excluded)
+    ignored: list[IgnoredFinding] = field(default_factory=list)
+    config: str | None = None  # config file the run used, for the record
 
     @property
     def orphans(self) -> list[str]:
@@ -81,6 +125,8 @@ class Report:
             out["views"] = sum(1 for v in self.schema.views if not v.materialized)
             out["materialized_views"] = sum(1 for v in self.schema.views if v.materialized)
             out["view_dependencies"] = sum(1 for e in self.edges if e.kind == "view")
+        if self.ignored:
+            out["ignored_findings"] = len(self.ignored)
         return out
 
     def to_dict(self) -> dict:
@@ -93,6 +139,8 @@ class Report:
             "findings": [asdict(f) for f in self.findings],
             "components": self.components,
             "degree": self.degree,
+            "ignored": [i.to_dict() for i in self.ignored],
+            "config": self.config,
         }
 
 
@@ -154,8 +202,9 @@ _ID_SUFFIX = re.compile(r"^(?P<stem>.+?)(?:_id|Id|ID)$")
 class Context:
     """Precomputed lookups shared by all rules."""
 
-    def __init__(self, schema: Schema, edges: list[Edge]):
+    def __init__(self, schema: Schema, edges: list[Edge], thresholds: Thresholds | None = None):
         self.schema = schema
+        self.thresholds = thresholds or Thresholds()
         self.dialect = schema.dialect
         self.edges = edges
         self.tables: dict[str, Table] = {t.id: t for t in schema.tables}
@@ -418,9 +467,6 @@ def _covered(cols: list[str], t: Table, without: Index | None = None) -> bool:
 
 
 # Below this many rows a missing FK index costs little today: report it as "low".
-SMALL_TABLE_ROWS = 1000
-
-
 def rule_fk_without_index(ctx: Context) -> Iterable[Finding]:
     for e in ctx.declared:
         t = ctx.tables.get(e.source)
@@ -428,7 +474,7 @@ def rule_fk_without_index(ctx: Context) -> Iterable[Finding]:
             continue
         cols = ", ".join(ctx.q(c) for c in e.columns)
         ix_name = f"ix_{t.name}_{'_'.join(e.columns)}"[:63]
-        small = t.row_count is not None and t.row_count < SMALL_TABLE_ROWS
+        small = t.row_count is not None and t.row_count < ctx.thresholds.small_table_rows
         size_note = (f" `{t.id}` has only ~{t.row_count:,} rows today, so this is cheap to ignore "
                      "until it grows." if small else "")
         yield Finding(
@@ -559,16 +605,12 @@ def rule_redundant_index(ctx: Context) -> Iterable[Finding]:
             )
 
 
-# Usage counters younger than this many days say too little to call anything unused.
-MIN_STATS_DAYS = 7
-
-
 def _stats_window(ctx: Context) -> str | None:
     """How long the usage counters cover, for messages; None when too short to judge."""
     days = ctx.schema.stats_days
     if days is None:
         return "since statistics were last reset"
-    if days < MIN_STATS_DAYS:
+    if days < ctx.thresholds.min_stats_days:
         return None
     return f"in the {days:,.0f} days since statistics were last reset"
 
@@ -677,10 +719,13 @@ def rule_circular_dependency(ctx: Context) -> Iterable[Finding]:
 
 
 def rule_isolated_cluster(ctx: Context) -> Iterable[Finding]:
+    size = max(2, ctx.thresholds.isolated_cluster_min_tables)
     comps = [c for c in connected_components(ctx.tables, ctx.declared) if len(c) > 1]
     if len(comps) < 2:
         return
     for comp in comps[1:]:
+        if len(comp) < size:
+            continue
         yield Finding(
             "isolated-cluster", "info", comp[0],
             f"Island of {len(comp)} tables disconnected from the main model",
@@ -694,7 +739,7 @@ def rule_isolated_cluster(ctx: Context) -> Iterable[Finding]:
 
 def rule_hub_table(ctx: Context) -> Iterable[Finding]:
     for tid, deg in sorted(ctx.degree.items(), key=lambda x: -x[1]):
-        if deg < HUB_MIN_DEGREE:
+        if deg < ctx.thresholds.hub_min_degree:
             break
         yield Finding(
             "hub-table", "info", tid,
@@ -708,7 +753,7 @@ def rule_hub_table(ctx: Context) -> Iterable[Finding]:
 
 def rule_wide_table(ctx: Context) -> Iterable[Finding]:
     for t in ctx.schema.tables:
-        if len(t.columns) > WIDE_TABLE_COLUMNS:
+        if len(t.columns) > ctx.thresholds.wide_table_columns:
             yield Finding(
                 "wide-table", "low", t.id,
                 f"`{t.id}` has {len(t.columns)} columns",
@@ -752,31 +797,52 @@ RULES: list[Rule] = [
 ]
 
 
-def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[str] = ()) -> Report:
-    """Build the relationship graph and run every rule."""
+def rule_name(rule: Rule) -> str:
+    return rule.__name__.removeprefix("rule_").replace("_", "-")
+
+
+RULE_NAMES = sorted(rule_name(r) for r in RULES)
+
+
+def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[str | Ignore] = (),
+            thresholds: Thresholds | None = None) -> Report:
+    """Build the relationship graph and run every rule.
+
+    ``ignore`` takes rule names (as ``--ignore`` does) or :class:`Ignore` entries; the
+    findings they hide end up in ``Report.ignored`` instead of ``Report.findings``."""
     declared = declared_edges(schema)
     # Drop FKs pointing outside the analyzed set (e.g. excluded tables or other schemas).
     known = {t.id for t in schema.tables}
     declared = [e for e in declared if e.target in known]
     edges = declared + inferred_edges(schema, declared) + view_edges(schema)
 
-    ctx = Context(schema, edges)
-    ignored = set(ignore)
+    ctx = Context(schema, edges, thresholds)
+    ignores = [i if isinstance(i, Ignore) else Ignore(i) for i in ignore]
     findings: list[Finding] = []
+    ignored: list[IgnoredFinding] = []
     for rule in rules or RULES:
-        findings.extend(f for f in rule(ctx) if f.rule not in ignored)
+        for f in rule(ctx):
+            hit = next((i for i in ignores if i.matches(f)), None)
+            if hit:
+                ignored.append(IgnoredFinding(f, hit.source, hit.reason))
+            else:
+                findings.append(f)
 
     if schema.dialect == "sqlite":
-        for f in findings:
+        for f in findings + [i.finding for i in ignored]:
             if f.suggestion and re.search(r"ADD PRIMARY KEY|ADD CONSTRAINT|ALTER COLUMN", f.suggestion):
                 f.suggestion = "-- SQLite: apply by recreating the table (sqlite.org/lang_altertable.html)\n" + f.suggestion
 
     order = {s: i for i, s in enumerate(SEVERITIES)}
-    findings.sort(key=lambda f: (order[f.severity], f.rule, f.table or ""))
+    def key(f: Finding) -> tuple:
+        return (order[f.severity], f.rule, f.table or "")
+    findings.sort(key=key)
+    ignored.sort(key=lambda i: key(i.finding))
     return Report(
         schema=schema,
         edges=edges,
         findings=findings,
         components=connected_components(ctx.tables, ctx.declared),
         degree=ctx.degree,
+        ignored=ignored,
     )

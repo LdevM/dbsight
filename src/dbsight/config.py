@@ -1,0 +1,266 @@
+"""Project configuration: ``dbsight.toml`` or ``[tool.dbsight]`` in ``pyproject.toml``.
+
+The file is looked up from the current directory upwards; ``--config PATH`` names one
+and ``--no-config`` skips it. Options given on the command line always win.
+"""
+
+from __future__ import annotations
+
+import difflib
+import sys
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+from .analysis import RULE_NAMES, SEVERITIES, Ignore, Thresholds
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover - exercised on Python 3.10 in CI
+    import tomli as tomllib
+
+CONFIG_FILE = "dbsight.toml"
+PYPROJECT = "pyproject.toml"
+
+
+class ConfigError(Exception):
+    """The config file can't be read or holds something dbsight doesn't understand."""
+
+
+@dataclass
+class Config:
+    path: Path | None = None
+    schemas: list[str] | None = None
+    exclude: list[str] = field(default_factory=list)
+    views: bool | None = None
+    stats: bool | None = None
+    fail_on: str | None = None
+    diff_with_stats: bool | None = None
+    thresholds: Thresholds = field(default_factory=Thresholds)
+    ignore: list[Ignore] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- #
+# Finding the file
+# --------------------------------------------------------------------------- #
+
+
+def _has_section(pyproject: Path) -> bool:
+    try:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False  # someone else's broken pyproject is not our config
+    return isinstance(data.get("tool"), dict) and "dbsight" in data["tool"]
+
+
+def find_config(start: Path | None = None) -> tuple[Path | None, list[str]]:
+    """The nearest dbsight.toml, or pyproject.toml with a [tool.dbsight] section,
+    from ``start`` (default: the current directory) up to the filesystem root."""
+    here = (start or Path.cwd()).resolve()
+    for d in (here, *here.parents):
+        toml, pyproject = d / CONFIG_FILE, d / PYPROJECT
+        in_pyproject = pyproject.is_file() and _has_section(pyproject)
+        if toml.is_file():
+            warnings = [f"{pyproject} also has a [tool.dbsight] section; using {toml}"] if in_pyproject else []
+            return toml, warnings
+        if in_pyproject:
+            return pyproject, []
+    return None, []
+
+
+def resolve_config(path: str | None = None, disabled: bool = False) -> Config:
+    """The config to use: ``path`` if given, else the nearest one, else defaults."""
+    if disabled:
+        return Config()
+    if path:
+        p = Path(path)
+        if not p.is_file():
+            raise ConfigError(f"{path}: no such file")
+        return load_config(p)
+    found, warnings = find_config()
+    if not found:
+        return Config()
+    cfg = load_config(found)
+    cfg.warnings[:0] = warnings
+    return cfg
+
+
+# --------------------------------------------------------------------------- #
+# Reading and validating
+# --------------------------------------------------------------------------- #
+
+_TOP = {"schemas", "exclude", "views", "stats", "fail-on", "diff", "thresholds", "ignore"}
+_DIFF = {"with-stats"}
+_IGNORE = {"rule", "tables", "reason"}
+_THRESHOLDS = {f.name.replace("_", "-"): f.name for f in fields(Thresholds)}
+_THRESHOLD_MIN = {"min-stats-days": 0}
+
+
+def load_config(path: Path) -> Config:
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}: invalid TOML: {exc}") from None
+    except OSError as exc:
+        raise ConfigError(f"{path}: {exc.strerror or exc}") from None
+    if path.name == PYPROJECT:
+        tool = data.get("tool")
+        if not isinstance(tool, dict) or "dbsight" not in tool:
+            raise ConfigError(f"{path}: no [tool.dbsight] section")
+        data, prefix = tool["dbsight"], "tool.dbsight."
+        if not isinstance(data, dict):
+            raise ConfigError(f"{path}: [tool.dbsight] must be a table")
+    else:
+        prefix = ""
+    return _parse(data, path, prefix)
+
+
+def _parse(data: dict, path: Path, prefix: str) -> Config:
+    def fail(where: str, msg: str) -> ConfigError:
+        return ConfigError(f"{path}: {where}: {msg}")
+
+    def unknown(keys: dict, allowed, section: str) -> None:
+        for k in keys:
+            if k not in allowed:
+                hint = difflib.get_close_matches(k, sorted(allowed), n=1)
+                tip = f" (did you mean {hint[0]}?)" if hint else f"; expected one of: {', '.join(sorted(allowed))}"
+                raise fail(f"{section}{k}", f"unknown key{tip}")
+
+    def typed(value: Any, kind: str, where: str) -> Any:
+        ok = {
+            "bool": isinstance(value, bool),
+            "int": isinstance(value, int) and not isinstance(value, bool),
+            "str": isinstance(value, str),
+            "list": isinstance(value, list) and all(isinstance(v, str) for v in value),
+        }[kind]
+        if not ok:
+            names = {"bool": "true or false", "int": "an integer", "str": "a string",
+                     "list": "a list of strings"}
+            raise fail(where, f"expected {names[kind]}, got {_show(value)}")
+        return value
+
+    unknown(data, _TOP, prefix)
+    cfg = Config(path=path)
+    if "schemas" in data:
+        cfg.schemas = typed(data["schemas"], "list", f"{prefix}schemas") or None
+    if "exclude" in data:
+        cfg.exclude = typed(data["exclude"], "list", f"{prefix}exclude")
+    if "views" in data:
+        cfg.views = typed(data["views"], "bool", f"{prefix}views")
+    if "stats" in data:
+        cfg.stats = typed(data["stats"], "bool", f"{prefix}stats")
+    if "fail-on" in data:
+        cfg.fail_on = typed(data["fail-on"], "str", f"{prefix}fail-on")
+        if cfg.fail_on not in SEVERITIES:
+            raise fail(f"{prefix}fail-on", f"expected one of {', '.join(SEVERITIES)}, got {_show(cfg.fail_on)}")
+
+    diff = data.get("diff", {})
+    if not isinstance(diff, dict):
+        raise fail(f"{prefix}diff", "expected a [diff] table")
+    unknown(diff, _DIFF, f"[{prefix}diff] ")
+    if "with-stats" in diff:
+        cfg.diff_with_stats = typed(diff["with-stats"], "bool", f"[{prefix}diff] with-stats")
+
+    thresholds = data.get("thresholds", {})
+    if not isinstance(thresholds, dict):
+        raise fail(f"{prefix}thresholds", "expected a [thresholds] table")
+    unknown(thresholds, _THRESHOLDS, f"[{prefix}thresholds] ")
+    values = {}
+    for key, value in thresholds.items():
+        where = f"[{prefix}thresholds] {key}"
+        low = _THRESHOLD_MIN.get(key, 1)
+        if typed(value, "int", where) < low:
+            raise fail(where, f"must be {low} or more, got {value}")
+        values[_THRESHOLDS[key]] = value
+    cfg.thresholds = Thresholds(**values)
+
+    ignores = data.get("ignore", [])
+    if not isinstance(ignores, list) or not all(isinstance(i, dict) for i in ignores):
+        raise fail(f"{prefix}ignore", 'expected [[ignore]] tables, e.g.\n'
+                   '  [[ignore]]\n  rule = "no-primary-key"\n  tables = ["audit_log"]')
+    source = path.name
+    for n, entry in enumerate(ignores, 1):
+        section = f"[[{prefix}ignore]] #{n} "
+        unknown(entry, _IGNORE, section)
+        if "rule" not in entry:
+            raise fail(section.rstrip(), "missing key: rule")
+        rule = typed(entry["rule"], "str", f"{section}rule")
+        if rule != "*" and rule not in RULE_NAMES:
+            hint = difflib.get_close_matches(rule, RULE_NAMES, n=1)
+            tip = f" (did you mean {hint[0]}?)" if hint else f"; rules: {', '.join(RULE_NAMES)}"
+            raise fail(f"{section}rule", f"no rule named {_show(rule)}{tip}")
+        tables = None
+        if "tables" in entry:
+            tables = typed(entry["tables"], "list", f"{section}tables")
+            if not tables:
+                raise fail(f"{section}tables", "is empty; leave the key out to ignore the rule everywhere")
+        if rule == "*" and tables is None:
+            raise fail(section.rstrip(), 'rule = "*" needs tables (it would hide every finding)')
+        reason = typed(entry["reason"], "str", f"{section}reason") if "reason" in entry else None
+        cfg.ignore.append(Ignore(rule, tables, reason or None, source))
+    return cfg
+
+
+def _show(value: Any) -> str:
+    if isinstance(value, str):
+        return f'"{value}"'
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return repr(value)
+
+
+# --------------------------------------------------------------------------- #
+# dbsight init
+# --------------------------------------------------------------------------- #
+
+INIT_TEMPLATE = """\
+# dbsight configuration: https://github.com/LdevM/dbsight#configuration-dbsighttoml
+# Options given on the command line always win over this file.
+
+# Database schemas to read (default: the connection's default schema).
+# schemas = ["public"]
+
+# Skip tables and views whose name matches a glob (adds to -x).
+# exclude = ["django_*", "tmp_*"]
+
+# Read views and materialized views (false = --no-views).
+# views = true
+
+# Collect row counts, usage counters and sizes on disk (false = --no-stats).
+# stats = true
+
+# dbsight report / diff exit with status 1 on a finding at this severity or worse.
+# fail-on = "high"
+
+[diff]
+# Also compare findings that follow traffic (unused-index, unread-table, ...).
+# with-stats = false
+
+[thresholds]
+# wide-table-columns = {wide_table_columns}           # wide-table: more columns than this
+# hub-min-degree = {hub_min_degree}                # hub-table: at least this many relationships
+# min-stats-days = {min_stats_days}                # unused-index / unread-table need this many days of counters
+# small-table-rows = {small_table_rows}           # fk-without-index is low below this many rows
+# isolated-cluster-min-tables = {isolated_cluster_min_tables}   # isolated-cluster: islands at least this big
+
+# Hide findings. Reports still list what was ignored, so nothing is forgotten.
+# Without "tables" the rule is ignored everywhere; rule = "*" means every rule.
+# Tables are globs matched against the name or schema.name.
+#
+# [[ignore]]
+# rule = "no-primary-key"
+# tables = ["audit_log"]
+# reason = "append-only log, no primary key by design"
+#
+# [[ignore]]
+# rule = "orphan-table"
+# tables = ["legacy_*"]
+#
+# Rules: {rules}
+"""
+
+
+def init_text() -> str:
+    t = Thresholds()
+    return INIT_TEMPLATE.format(rules=", ".join(RULE_NAMES), **{f.name: getattr(t, f.name) for f in fields(t)})

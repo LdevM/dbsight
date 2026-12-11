@@ -80,7 +80,10 @@ flag columns named `password` that are stored as plain `VARCHAR`.
 
    `Context` gives you `ctx.schema`, `ctx.tables` (id → Table), `ctx.declared` and
    `ctx.inferred` edges, `ctx.out_edges` / `ctx.in_edges`, `ctx.degree`, `ctx.dialect`
-   and `ctx.q()` to quote identifiers for the current dialect.
+   and `ctx.q()` to quote identifiers for the current dialect. A limit your rule needs
+   (a column count, a number of days...) belongs in `ctx.thresholds`: add a field to
+   `Thresholds` in `analysis.py` and users can change it in `[thresholds]` of `dbsight.toml`
+   (also add it to the `dbsight init` template in `config.py` and to both READMEs).
 
 2. **Register it** by adding it to the `RULES` list at the bottom of the file.
 
