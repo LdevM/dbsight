@@ -342,26 +342,30 @@ def _sqlite_view_dependencies(conn, schema: Schema, text) -> dict[str, set[str]]
                 cols = []
             shadow.execute(f"CREATE TABLE {q(name)} ({', '.join(q(c) for c in cols or ['_'])})")
         deps: dict[str, set[str]] = {}
+        read: set[str] = set()
+        collecting = [False]
+
+        def authorizer(action, arg1, arg2, db, source):
+            # The copy has only "main"; some SQLite versions (e.g. 3.46) pass None inside a view.
+            if collecting[0] and action == sqlite3.SQLITE_READ and arg1 and db in (None, "main"):
+                read.add(arg1.lower())
+            return sqlite3.SQLITE_OK
+
+        # Installed once: Python 3.10 can't remove an authorizer (set_authorizer(None) came in 3.11).
+        shadow.set_authorizer(authorizer)
         for v in schema.views:
             if v.schema is not None or v.name not in view_sql:
                 continue
-            read: set[str] = set()
-
-            def authorizer(action, arg1, arg2, db, source, read=read):
-                # The copy has only "main"; some SQLite versions (e.g. 3.46) pass None inside a view.
-                if action == sqlite3.SQLITE_READ and arg1 and db in (None, "main"):
-                    read.add(arg1.lower())
-                return sqlite3.SQLITE_OK
-
+            read.clear()
             shadow.execute(f"DROP TABLE IF EXISTS {q(v.name)}")
             try:
                 shadow.execute(view_sql[v.name])
-                shadow.set_authorizer(authorizer)
+                collecting[0] = True
                 shadow.execute(f"EXPLAIN SELECT * FROM {q(v.name)}").fetchall()  # compiles only
             except sqlite3.Error:  # a broken view (e.g. a table it reads was dropped)
                 continue
             finally:
-                shadow.set_authorizer(None)
+                collecting[0] = False
                 shadow.execute(f"DROP VIEW IF EXISTS {q(v.name)}")
                 cols = [c.name for c in v.columns] or ["_"]
                 shadow.execute(f"CREATE TABLE {q(v.name)} ({', '.join(q(c) for c in cols)})")
