@@ -36,6 +36,7 @@ Every finding comes with an explanation and, when possible, the SQL to fix it.
 ## Features
 
 - 🕸️ **Interactive graph**: zoom, search, filter, several layouts. Click a table to see its columns, indexes, relations and issues.
+- 📏 **Sizes on disk**: table and index sizes in the details, nodes sized by disk size if you want, and findings that say how much space a fix frees.
 - 🔍 **13 analysis rules** focused on performance and integrity ([full list](#what-dbsight-checks)).
 - 🧠 **Inferred relations**: finds `<thing>_id` columns that point at a `<things>` table without a foreign key, and draws them as dashed lines.
 - 📄 **Single self-contained HTML file**: works offline, no server, easy to attach to a ticket or PR.
@@ -100,7 +101,7 @@ Options shared by `html`, `report` and `export`:
 | `-s, --schema NAME` | Schema(s) to read. Repeatable. Default: the connection's default schema (e.g. `public`). |
 | `-x, --exclude GLOB` | Skip tables by name, e.g. `-x 'django_*' -x 'tmp_*'`. Repeatable. |
 | `--ignore RULE` | Don't report a rule, e.g. `--ignore hub-table`. Repeatable. |
-| `--no-stats` | Don't collect row counts. |
+| `--no-stats` | Don't collect row counts, usage counters or sizes on disk. |
 
 ### Examples
 
@@ -125,7 +126,8 @@ dbsight export app.db -f dot | dot -Tsvg -o schema.svg
 ## The interactive graph
 
 Click any table to open its details: issues with ready-to-copy SQL, columns
-(`PK`, `FK`, and `FK?` for inferred), what it references and what references it, and its indexes.
+(`PK`, `FK`, and `FK?` for inferred), what it references and what references it, and its indexes, with sizes on disk when the
+database reports them.
 
 <img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/table-details.png" alt="Details panel for the orders table, listing a missing index, a type mismatch and a redundant index, each with a suggested SQL fix" width="100%">
 
@@ -139,6 +141,7 @@ What you can do in it:
 
 - **Search** with <kbd>/</kbd>, close panels with <kbd>Esc</kbd>.
 - **Layouts**: force-directed (default, groups clusters), hierarchy, by number of connections, grid.
+- **Node size**: by connections (default), size on disk or row count (both on a log scale, so one huge table doesn't flatten the rest).
 - **Filters**: show/hide inferred relations and orphan tables, or only tables with issues.
 - **Click an issue** in the sidebar to highlight every table it involves.
 - **Deep links**: `dbsight.html#table=orders` opens with `orders` selected. Handy in tickets.
@@ -157,10 +160,10 @@ What you can do in it:
 | `fk-without-index` | 🟠 medium (🟡 low under 1,000 rows) | FK columns not covered by an index: slow joins, full scans on every `DELETE` of the parent. Partial indexes only count when they just exclude `NULL`s. | `CREATE INDEX` |
 | `inferred-relation` | 🟠 medium | `user_id` points at `users` by name, but there's no constraint. Orphaned rows accumulate silently. | `ADD CONSTRAINT ... FOREIGN KEY` |
 | `fk-type-mismatch` | 🟠 medium | Both sides of a relation have different types (`INTEGER` → `BIGINT`, `VARCHAR` → `BIGINT`). Implicit casts, index not used, overflows. | `ALTER COLUMN ... TYPE` |
-| `redundant-index` | 🟡 low | Index duplicated or a left prefix of another. Costs disk and slows writes for nothing. Partial, expression, `INCLUDE` and non-btree (GIN, GiST...) indexes are compared carefully, so they don't produce false alarms. | `DROP INDEX` |
-| `unused-index` | 🟡 low | PostgreSQL: index never scanned since the statistics were last reset, on a table that is read. Indexes behind a constraint, the only index of a foreign key and redundant ones are skipped, and nothing is reported while the counters are under 7 days old. Read replicas keep their own counters: check them first. | `DROP INDEX CONCURRENTLY` |
+| `redundant-index` | 🟡 low | Index duplicated or a left prefix of another. Costs disk and slows writes for nothing. Partial, expression, `INCLUDE` and non-btree (GIN, GiST...) indexes are compared carefully, so they don't produce false alarms. Says how much space dropping it frees. | `DROP INDEX` |
+| `unused-index` | 🟡 low | PostgreSQL: index never scanned since the statistics were last reset, on a table that is read. Indexes behind a constraint, the only index of a foreign key and redundant ones are skipped, and nothing is reported while the counters are under 7 days old. Read replicas keep their own counters: check them first. Says how much space dropping it frees. | `DROP INDEX CONCURRENTLY` |
 | `circular-dependency` | 🟡 low | Tables reference each other in a cycle; inserts, deletes and restores need care. | — |
-| `unread-table` | 🟡 low / 🔵 info | PostgreSQL: table never read since the statistics were last reset. **Low** if it holds rows nobody reads or writes, **info** if it's only written (expected for audit logs and outboxes). Same 7-day minimum. | — |
+| `unread-table` | 🟡 low / 🔵 info | PostgreSQL: table never read since the statistics were last reset. **Low** if it holds rows nobody reads or writes, **info** if it's only written (expected for audit logs and outboxes). Same 7-day minimum. Mentions the table's size. | — |
 | `wide-table` | 🟡 low | More than 40 columns. Heavier rows and cache pages. | Split into a 1:1 table |
 | `isolated-cluster` | 🔵 info | Group of tables connected to each other but not to the main model. | — |
 | `hub-table` | 🔵 info | Table with 8+ relations. Its performance and locks affect everything. | — |
@@ -195,7 +198,11 @@ don't apply to your project.
 - dbsight **only reads metadata** from the database catalog (tables, columns, keys,
   indexes). It doesn't read your rows. Row counts come from catalog statistics on
   PostgreSQL and MySQL (plus usage counters from `pg_stat_user_tables` and `pg_stat_user_indexes` on PostgreSQL);
-  on SQLite it runs `COUNT(*)`. Use `--no-stats` to skip them.
+  on SQLite it runs `COUNT(*)`. Sizes on disk come from `pg_total_relation_size`,
+  `pg_indexes_size` and `pg_relation_size` on PostgreSQL, `information_schema.TABLES` and
+  `mysql.innodb_index_stats` on MySQL (without `SELECT` on that table, index sizes are left out
+  and dbsight prints a note saying so), and the `dbstat` table on SQLite (page sizes, not row contents).
+  Use `--no-stats` to skip all of these.
 - It never writes to your database. Still, the best practice is a **read-only user**.
 - The HTML file contains your **schema** (names, types, comments) but no data.
   Treat it like any internal document.
@@ -214,7 +221,7 @@ don't apply to your project.
 Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md):
 
 - [x] Use real usage statistics (`pg_stat_user_tables`, `pg_stat_user_indexes`) to find **unused indexes and tables never read**
-- [ ] Table size on disk and node size by size
+- [x] Table size on disk and node size by size
 - [ ] Diff between two snapshots ("what changed in this migration?")
 - [ ] Views and materialized views as graph nodes
 - [ ] Config file (`dbsight.toml`) for thresholds and ignored rules

@@ -122,6 +122,7 @@ input[type=search]:focus { border-color: var(--accent); }
 
 #toast { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; z-index: 10; opacity: 0; transition: opacity .2s; pointer-events: none; }
 #toast.show { opacity: 1; }
+.foot .note { color: var(--medium); margin-bottom: 4px; }
 .foot { padding: 8px 18px; border-top: 1px solid var(--border); color: var(--faint); font-size: 11px; }
 .foot a { color: var(--muted); }
 </style>
@@ -163,6 +164,11 @@ input[type=search]:focus { border-color: var(--accent); }
           <option value="concentric">By connections</option>
           <option value="grid">Grid</option>
         </select>
+        <select id="sizeby" title="Node size">
+          <option value="connections">Size: connections</option>
+          <option value="bytes">Size: disk size</option>
+          <option value="rows">Size: rows</option>
+        </select>
       </div>
       <div class="tb-group">
         <button class="tb-btn on" id="t-inferred" title="Show relations inferred from column names">Inferred</button>
@@ -181,7 +187,7 @@ input[type=search]:focus { border-color: var(--accent); }
       <span><i class="sw" style="background:var(--node);box-shadow:inset 0 0 0 2px var(--medium)"></i>Has issues</span>
       <span><i class="ln"></i>Foreign key</span>
       <span><i class="ln dash"></i>Inferred</span>
-      <span style="color:var(--faint)">Size = connections · Arrow points to the referenced table</span>
+      <span style="color:var(--faint)"><span id="size-legend">Size = connections</span> · Arrow points to the referenced table</span>
     </div>
     <section id="details" aria-live="polite"></section>
     <div id="toast"></div>
@@ -201,6 +207,7 @@ input[type=search]:focus { border-color: var(--accent); }
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const md = (s) => esc(s).replace(/`([^`]+)`/g, '<code class="inline">$1</code>');
+  const fmtBytes = (n) => { if (n == null) return "–"; let v = n, i = 0; const u = ["bytes", "kB", "MB", "GB", "TB"]; while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; } return i ? v.toFixed(1).replace(/\.0$/, "") + " " + u[i] : n + " bytes"; };
   const fmt = (n) => n == null ? "–" : n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M" : n >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
 
   const tables = new Map(DATA.tables.map((t) => [t.id, t]));
@@ -219,17 +226,28 @@ input[type=search]:focus { border-color: var(--accent); }
   ].map(([k, v, cls, act]) => `<div class="stat ${cls}" ${act ? `data-action="${act}"` : ""}><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
   $("#n-issues").textContent = DATA.findings.length;
   $("#n-tables").textContent = DATA.tables.length;
-  $("#foot").innerHTML = `Generated ${esc(DATA.meta.generated_at)} · <a href="${esc(DATA.meta.repo)}" target="_blank" rel="noopener">dbsight ${esc(DATA.meta.version)}</a>`;
+  $("#foot").innerHTML = (DATA.meta.notes || []).map((n) => `<div class="note">${esc(n)}</div>`).join("") + `Generated ${esc(DATA.meta.generated_at)} · <a href="${esc(DATA.meta.repo)}" target="_blank" rel="noopener">dbsight ${esc(DATA.meta.version)}</a>`;
   $("#table-names").innerHTML = DATA.tables.map((t) => `<option value="${esc(t.id)}">`).join("");
 
   // ---------- graph ----------
+  // Node size in [0, 1]: square root for connections, log scale for bytes and rows
+  // (they span 8 kB to hundreds of GB; linear scales would leave one giant node).
   const maxDeg = Math.max(1, ...DATA.tables.map((t) => t.degree));
+  function logScale(key) {
+    const vals = DATA.tables.map((t) => t[key]).filter((v) => v != null && v > 0);
+    if (!vals.length) return null;
+    const lo = Math.log(Math.min(...vals)), hi = Math.log(Math.max(...vals));
+    return (t) => t[key] == null || t[key] <= 0 ? 0 : hi > lo ? (Math.log(t[key]) - lo) / (hi - lo) : 0.5;
+  }
+  const SIZERS = { connections: (t) => Math.sqrt(t.degree / maxDeg), bytes: logScale("total_bytes"), rows: logScale("row_count") };
+  const SIZE_LEGEND = { connections: "Size = connections", bytes: "Size = disk size (log scale)", rows: "Size = rows (log scale)" };
+  const nodeSize = (t, by) => 34 + 46 * SIZERS[by](t);
   const elements = [];
   DATA.tables.forEach((t) => {
     const sev = worstSev(t.id);
     elements.push({ data: {
       id: t.id, label: t.name + (t.row_count != null ? "\n" + fmt(t.row_count) + " rows" : ""),
-      size: 34 + 46 * Math.sqrt(t.degree / maxDeg), orphan: t.degree === 0 ? 1 : 0,
+      size: nodeSize(t, "connections"), orphan: t.degree === 0 ? 1 : 0,
       sev: sev || "none", issues: sev && sev !== "info" ? 1 : 0,
     } });
   });
@@ -306,6 +324,13 @@ input[type=search]:focus { border-color: var(--accent); }
   }
   toggle("#t-inferred", "inferred"); toggle("#t-orphans", "orphans"); toggle("#t-issues", "onlyIssues");
   $("#layout").addEventListener("change", runLayout);
+  for (const opt of $("#sizeby").options) if (!SIZERS[opt.value]) { opt.disabled = true; opt.title = "Not available for this database"; }
+  $("#sizeby").addEventListener("change", () => {
+    const by = $("#sizeby").value;
+    cy.batch(() => cy.nodes().forEach((n) => n.data("size", nodeSize(tables.get(n.id()), by))));
+    $("#size-legend").textContent = SIZE_LEGEND[by];
+    runLayout();
+  });
   $("#b-fit").addEventListener("click", () => fitTo(cy.elements(":visible"), 50));
   $("#b-png").addEventListener("click", () => {
     const a = document.createElement("a");
@@ -364,7 +389,7 @@ input[type=search]:focus { border-color: var(--accent); }
       <button class="close" title="Close (Esc)">×</button>
       <header>
         <div class="name">${esc(t.id)}</div>
-        <div class="sub"><span>${t.columns.length} columns</span><span>${t.row_count != null ? fmt(t.row_count) + " rows" : "rows: n/a"}</span><span>${t.degree} relations</span>${t.reads != null ? `<span title="Since the database statistics were last reset">${fmt(t.reads)} reads · ${fmt(t.activity - t.reads)} rows written</span>` : t.activity != null ? `<span title="Reads + writes since the database statistics were last reset">${fmt(t.activity)} reads/writes</span>` : ""}</div>
+        <div class="sub"><span>${t.columns.length} columns</span><span>${t.row_count != null ? fmt(t.row_count) + " rows" : "rows: n/a"}</span><span>${t.degree} relations</span>${t.total_bytes != null ? `<span title="${t.index_bytes != null ? `Data ${fmtBytes(t.total_bytes - t.index_bytes)} · indexes ${fmtBytes(t.index_bytes)}` : "Data + indexes"}">${fmtBytes(t.total_bytes)} on disk</span>` : ""}${t.reads != null ? `<span title="Since the database statistics were last reset">${fmt(t.reads)} reads · ${fmt(t.activity - t.reads)} rows written</span>` : t.activity != null ? `<span title="Reads + writes since the database statistics were last reset">${fmt(t.activity)} reads/writes</span>` : ""}</div>
         ${t.comment ? `<div class="sub">${esc(t.comment)}</div>` : ""}
       </header>
       <div class="body">
@@ -380,7 +405,7 @@ input[type=search]:focus { border-color: var(--accent); }
         ${inc.length ? inc.map((e) => rel(e, e.source, e.columns.join(", "))).join("") : '<div class="empty" style="padding:6px">None</div>'}
         <h3>Indexes (${t.indexes.length + (t.primary_key.length ? 1 : 0)})</h3>
         ${t.primary_key.length ? `<div class="rel"><span class="mono">PRIMARY KEY</span><span class="via">${esc(t.primary_key.join(", "))}</span></div>` : ""}
-        ${t.indexes.map((ix) => `<div class="rel"><span class="mono">${esc(ix.name || "(unnamed)")}${ix.unique ? ' <span class="badge pk">UNIQUE</span>' : ""}</span><span class="via">${esc(ix.columns.join(", "))}${ix.scans != null ? ` · <span title="Index scans since the database statistics were last reset">${fmt(ix.scans)} scans</span>` : ""}</span></div>`).join("")}
+        ${t.indexes.map((ix) => `<div class="rel"><span class="mono">${esc(ix.name || "(unnamed)")}${ix.unique ? ' <span class="badge pk">UNIQUE</span>' : ""}</span><span class="via">${esc(ix.columns.join(", "))}${ix.scans != null ? ` · <span title="Index scans since the database statistics were last reset">${fmt(ix.scans)} scans</span>` : ""}${ix.size_bytes != null ? ` · <span title="Size on disk">${fmtBytes(ix.size_bytes)}</span>` : ""}</span></div>`).join("")}
       </div>`;
     $("#details").classList.add("open");
   }
@@ -445,7 +470,7 @@ input[type=search]:focus { border-color: var(--accent); }
   // ---------- sidebar: tables ----------
   let sortBy = "relations";
   const SORTS = { relations: (a, b) => b.degree - a.degree || a.id.localeCompare(b.id), name: (a, b) => a.id.localeCompare(b.id),
-    rows: (a, b) => (b.row_count ?? -1) - (a.row_count ?? -1), issues: (a, b) => ((findingsByTable.get(b.id) || []).length - (findingsByTable.get(a.id) || []).length) };
+    rows: (a, b) => (b.row_count ?? -1) - (a.row_count ?? -1), size: (a, b) => (b.total_bytes ?? -1) - (a.total_bytes ?? -1), issues: (a, b) => ((findingsByTable.get(b.id) || []).length - (findingsByTable.get(a.id) || []).length) };
   function renderTables() {
     $("#sort-chips").innerHTML = "Sort: " + Object.keys(SORTS).map((k) => `<span class="chip ${k === sortBy ? "" : "off"}" data-sort="${k}">${k}</span>`).join("");
     const q = $("#table-filter").value.trim().toLowerCase();
@@ -454,7 +479,7 @@ input[type=search]:focus { border-color: var(--accent); }
       const sev = worstSev(t.id);
       return `<div class="item" data-id="${esc(t.id)}"><div class="row">
         <span class="mono">${sev && sev !== "info" ? `<i class="dot ${sev}"></i> ` : ""}${esc(t.id)}</span>
-        <span class="meta">${t.degree === 0 ? '<span style="color:var(--high)">orphan</span>' : t.degree + " rel"} · ${fmt(t.row_count)} rows</span></div></div>`;
+        <span class="meta">${t.degree === 0 ? '<span style="color:var(--high)">orphan</span>' : t.degree + " rel"} · ${fmt(t.row_count)} rows${t.total_bytes != null ? " · " + fmtBytes(t.total_bytes) : ""}</span></div></div>`;
     }).join("") || '<div class="empty">No tables match.</div>';
   }
   $("#sort-chips").addEventListener("click", (ev) => { const c = ev.target.closest("[data-sort]"); if (c) { sortBy = c.dataset.sort; renderTables(); } });

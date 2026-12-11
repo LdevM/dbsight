@@ -83,5 +83,12 @@ def test_live_database(dialect):
     else:
         assert ix.scans is None and products.reads is None
 
+    # Sizes on disk (an empty PostgreSQL table without indexes takes 0 bytes), and each
+    # index is part of its table's total. The tests connect as a superuser / root, so
+    # MySQL's per-index statistics are readable.
+    assert all(t.total_bytes is not None for t in schema.tables)
+    assert 0 < ix.size_bytes <= products.index_bytes <= products.total_bytes
+    assert schema.notes == []
+
     # INTEGER/BIGINT mismatch does not exist in the fixture; types must line up.
     assert not [f for f in report.findings if f.rule == "fk-type-mismatch"]

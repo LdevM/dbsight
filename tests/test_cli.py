@@ -66,3 +66,14 @@ def test_mermaid_sanitizes_identifiers():
     schema = Schema(tables=[Table(name="weird name-1", columns=[Column("my col", "VARCHAR(10)")])])
     out = to_mermaid(analyze(schema))
     assert "weird_name_1 {" in out and "VARCHAR my_col" in out
+
+
+def test_notes_reach_the_terminal_and_the_page(tmp_path, capsys):
+    snap = tmp_path / "schema.json"
+    schema = Schema(tables=[Table(name="t", columns=[Column("id", "INT")])], notes=["Index sizes were left out"])
+    snap.write_text(json.dumps(schema.to_dict()))
+    out = tmp_path / "graph.html"
+    assert main(["html", str(snap), "-o", str(out)]) == 0
+    assert "note: Index sizes were left out" in capsys.readouterr().err
+    data = out.read_text().split('<script id="dbsight-data" type="application/json">')[1].split("</script>")[0]
+    assert json.loads(data)["meta"]["notes"] == ["Index sizes were left out"]

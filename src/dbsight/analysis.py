@@ -474,6 +474,26 @@ def _drop_index_sql(ctx: Context, t: Table, name: str, concurrently: bool = Fals
     return f"DROP INDEX {how}{ctx.q(name if not t.schema else t.schema + '.' + name)};"
 
 
+def human_bytes(n: int) -> str:
+    """1024-based, like PostgreSQL's pg_size_pretty: 8192 -> "8 kB"."""
+    size = float(n)
+    for unit in ("bytes", "kB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            break
+        size /= 1024
+    if unit == "bytes":
+        return f"{n:,} bytes"
+    return f"{size:,.1f} {unit}".replace(".0 ", " ")
+
+
+def _frees(t: Table, name: str) -> str:
+    """The " Dropping it frees ~X." sentence, when the index size is known."""
+    ix = next((ix for ix in t.indexes if ix.name == name), None)
+    if ix is None or not ix.size_bytes:
+        return ""
+    return f" Dropping it frees ~{human_bytes(ix.size_bytes)}."
+
+
 def _redundant_indexes(t: Table) -> Iterable[tuple[str, list[str], str, list[str], str]]:
     """An index is redundant when another b-tree index on the same rows has the same
     columns or starts with them. Partial indexes are only compared with indexes that
@@ -513,7 +533,8 @@ def rule_redundant_index(ctx: Context) -> Iterable[Finding]:
                 f"Index `{name_a}` on `{t.id}` is redundant",
                 f"`{name_a}` ({', '.join(cols_a)}) {reason} `{name_b}` "
                 f"({', '.join(cols_b)}). The other index already serves the same "
-                "lookups; this one only costs disk space and slows down writes.",
+                "lookups; this one only costs disk space and slows down writes."
+                + _frees(t, name_a),
                 _drop_index_sql(ctx, t, name_a),
                 [t.id],
             )
@@ -558,7 +579,8 @@ def rule_unused_index(ctx: Context) -> Iterable[Finding]:
                 f"The database recorded no scans of `{ix.name}` ({', '.join(ix.columns)}) "
                 f"{window}, while `{t.id}` was read {t.reads:,} times. Every write still "
                 f"has to maintain it{rows}. Before dropping it, check read replicas (their "
-                "usage isn't counted here) and rare jobs such as month-end reports.",
+                "usage isn't counted here) and rare jobs such as month-end reports."
+                + _frees(t, ix.name),
                 "-- after checking replicas and rare jobs:\n"
                 + _drop_index_sql(ctx, t, ix.name, concurrently=True),
                 [t.id],
@@ -575,13 +597,15 @@ def rule_unread_table(ctx: Context) -> Iterable[Finding]:
         if t.reads != 0 or t.activity is None:
             continue
         writes = t.activity - t.reads
+        size = f" It takes {human_bytes(t.total_bytes)} on disk." if t.total_bytes else ""
         if writes > 0:
             yield Finding(
                 "unread-table", "info", t.id,
                 f"`{t.id}` is written but never read",
                 f"The database recorded {writes:,} rows written to `{t.id}` but no reads "
                 f"{window}. That's expected for audit logs, outboxes and archives; "
-                "otherwise something keeps producing data that no feature uses anymore.",
+                "otherwise something keeps producing data that no feature uses anymore."
+                + size,
                 None,
                 [t.id],
             )
@@ -591,7 +615,7 @@ def rule_unread_table(ctx: Context) -> Iterable[Finding]:
                 f"`{t.id}` holds data but was never read or written",
                 f"`{t.id}` has ~{t.row_count:,} rows and the database recorded no reads "
                 f"or writes on it {window}. It may be left over from an old feature: "
-                "search the code for it, then archive and drop it.",
+                "search the code for it, then archive and drop it." + size,
                 None,
                 [t.id],
             )

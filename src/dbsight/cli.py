@@ -32,6 +32,13 @@ def _mask(url: str) -> str:
 
 def load_schema(source: str | None, args) -> Schema:
     """``source`` may be a SQLAlchemy URL, a SQLite file or a JSON snapshot."""
+    schema = _load_schema(source, args)
+    for note in schema.notes:  # e.g. a missing grant that left sizes out
+        print(f"note: {note}", file=sys.stderr)
+    return schema
+
+
+def _load_schema(source: str | None, args) -> Schema:
     source = source or os.environ.get("DATABASE_URL")
     if not source:
         raise SystemExit("error: give a database URL (or set DATABASE_URL). Example:\n"
@@ -78,7 +85,7 @@ def _common(p: argparse.ArgumentParser, url: bool = True) -> None:
                    help="skip tables matching a glob, e.g. -x 'django_*' (repeatable)")
     p.add_argument("--ignore", action="append", metavar="RULE", choices=RULE_NAMES,
                    help="don't report this rule (repeatable): " + ", ".join(RULE_NAMES))
-    p.add_argument("--no-stats", action="store_true", help="don't collect row counts")
+    p.add_argument("--no-stats", action="store_true", help="don't collect row counts, usage counters or sizes on disk")
 
 
 def cmd_html(args) -> int:

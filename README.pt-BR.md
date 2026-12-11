@@ -37,6 +37,7 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 ## Funcionalidades
 
 - 🕸️ **Grafo interativo**: zoom, busca, filtros e vários layouts. Clique numa tabela para ver colunas, índices, relações e problemas.
+- 📏 **Tamanho em disco**: tamanho das tabelas e dos índices nos detalhes, nós dimensionados pelo tamanho em disco se quiser, e problemas que dizem quanto espaço a correção libera.
 - 🔍 **13 regras de análise** focadas em performance e integridade ([lista completa](#o-que-o-dbsight-verifica)).
 - 🧠 **Relações inferidas**: encontra colunas `<coisa>_id` que apontam para uma tabela `<coisas>` sem FK, e desenha como linha tracejada.
 - 📄 **Um único arquivo HTML autocontido**: funciona offline, sem servidor, fácil de anexar num ticket ou PR.
@@ -101,7 +102,7 @@ Opções comuns a `html`, `report` e `export`:
 | `-s, --schema NOME` | Schema(s) a ler. Pode repetir. Padrão: o schema padrão da conexão (ex.: `public`). |
 | `-x, --exclude GLOB` | Ignora tabelas pelo nome, ex.: `-x 'django_*' -x 'tmp_*'`. Pode repetir. |
 | `--ignore REGRA` | Não reporta uma regra, ex.: `--ignore hub-table`. Pode repetir. |
-| `--no-stats` | Não coleta a contagem de linhas. |
+| `--no-stats` | Não coleta a contagem de linhas, os contadores de uso nem o tamanho em disco. |
 
 ### Exemplos
 
@@ -127,7 +128,7 @@ dbsight export app.db -f dot | dot -Tsvg -o schema.svg
 
 Clique em qualquer tabela para abrir os detalhes: problemas com SQL pronto para
 copiar, colunas (`PK`, `FK` e `FK?` para inferidas), o que ela referencia, quem a
-referencia e seus índices.
+referencia e seus índices, com o tamanho em disco quando o banco informa.
 
 <img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/table-details.png" alt="Painel de detalhes da tabela orders, listando um índice faltando, um tipo incompatível e um índice redundante, cada um com o SQL sugerido" width="100%">
 
@@ -141,6 +142,7 @@ O que dá para fazer nele:
 
 - **Buscar** com <kbd>/</kbd> e fechar painéis com <kbd>Esc</kbd>.
 - **Layouts**: por força (padrão, agrupa os clusters), hierarquia, por número de conexões e grade.
+- **Tamanho dos nós**: por conexões (padrão), tamanho em disco ou número de linhas (os dois em escala logarítmica, para uma tabela enorme não achatar as outras).
 - **Filtros**: mostrar/esconder relações inferidas e tabelas órfãs, ou só tabelas com problemas.
 - **Clicar num problema** na lateral destaca todas as tabelas envolvidas.
 - **Links diretos**: `dbsight.html#table=orders` abre com `orders` selecionada. Útil em tickets.
@@ -159,10 +161,10 @@ O que dá para fazer nele:
 | `fk-without-index` | 🟠 média (🟡 baixa abaixo de 1.000 linhas) | Colunas da FK sem índice: JOIN lento e varredura completa a cada `DELETE` na tabela pai. Índices parciais só contam quando apenas excluem `NULL`. | `CREATE INDEX` |
 | `inferred-relation` | 🟠 média | `user_id` aponta para `users` pelo nome, mas não existe constraint. Registros órfãos se acumulam em silêncio. | `ADD CONSTRAINT ... FOREIGN KEY` |
 | `fk-type-mismatch` | 🟠 média | Os dois lados da relação têm tipos diferentes (`INTEGER` → `BIGINT`, `VARCHAR` → `BIGINT`). Cast implícito, índice não usado, overflow. | `ALTER COLUMN ... TYPE` |
-| `redundant-index` | 🟡 baixa | Índice duplicado ou prefixo à esquerda de outro. Gasta disco e deixa a escrita mais lenta à toa. Índices parciais, de expressão, com `INCLUDE` e não-btree (GIN, GiST...) são comparados com cuidado, para não gerar alarme falso. | `DROP INDEX` |
-| `unused-index` | 🟡 baixa | PostgreSQL: índice que nunca foi usado desde o último reset das estatísticas, numa tabela que é lida. Índices de constraints, o único índice de uma foreign key e os redundantes são ignorados, e nada é reportado enquanto os contadores têm menos de 7 dias. Réplicas de leitura têm contadores próprios: confira-as antes. | `DROP INDEX CONCURRENTLY` |
+| `redundant-index` | 🟡 baixa | Índice duplicado ou prefixo à esquerda de outro. Gasta disco e deixa a escrita mais lenta à toa. Índices parciais, de expressão, com `INCLUDE` e não-btree (GIN, GiST...) são comparados com cuidado, para não gerar alarme falso. Diz quanto espaço removê-lo libera. | `DROP INDEX` |
+| `unused-index` | 🟡 baixa | PostgreSQL: índice que nunca foi usado desde o último reset das estatísticas, numa tabela que é lida. Índices de constraints, o único índice de uma foreign key e os redundantes são ignorados, e nada é reportado enquanto os contadores têm menos de 7 dias. Réplicas de leitura têm contadores próprios: confira-as antes. Diz quanto espaço removê-lo libera. | `DROP INDEX CONCURRENTLY` |
 | `circular-dependency` | 🟡 baixa | Tabelas que se referenciam em ciclo; insert, delete e restore exigem cuidado. | — |
-| `unread-table` | 🟡 baixa / 🔵 info | PostgreSQL: tabela nunca lida desde o último reset das estatísticas. **Baixa** se tem linhas que ninguém lê nem escreve, **info** se só recebe escritas (o esperado para logs de auditoria e outboxes). Mesmo mínimo de 7 dias. | — |
+| `unread-table` | 🟡 baixa / 🔵 info | PostgreSQL: tabela nunca lida desde o último reset das estatísticas. **Baixa** se tem linhas que ninguém lê nem escreve, **info** se só recebe escritas (o esperado para logs de auditoria e outboxes). Mesmo mínimo de 7 dias. Informa o tamanho da tabela. | — |
 | `wide-table` | 🟡 baixa | Mais de 40 colunas. Linhas e páginas de cache mais pesadas. | Separar numa tabela 1:1 |
 | `isolated-cluster` | 🔵 info | Grupo de tabelas ligadas entre si mas não ao modelo principal. | — |
 | `hub-table` | 🔵 info | Tabela com 8+ relações. A performance e os locks dela afetam tudo. | — |
@@ -197,7 +199,11 @@ que não fazem sentido no seu projeto.
 - O dbsight **lê apenas metadados** do catálogo do banco (tabelas, colunas, chaves,
   índices). Ele não lê as suas linhas. A contagem de linhas vem das estatísticas do
   catálogo no PostgreSQL e no MySQL (mais os contadores de uso de `pg_stat_user_tables` e
-  `pg_stat_user_indexes` no PostgreSQL); no SQLite ele roda `COUNT(*)`. Use `--no-stats` para pular.
+  `pg_stat_user_indexes` no PostgreSQL); no SQLite ele roda `COUNT(*)`. O tamanho em disco vem de
+  `pg_total_relation_size`, `pg_indexes_size` e `pg_relation_size` no PostgreSQL, de
+  `information_schema.TABLES` e `mysql.innodb_index_stats` no MySQL (sem `SELECT` nessa tabela, o
+  tamanho dos índices fica de fora e o dbsight mostra um aviso explicando) e da tabela `dbstat` no
+  SQLite (tamanho das páginas, não o conteúdo das linhas). Use `--no-stats` para pular tudo isso.
 - Ele nunca escreve no banco. Mesmo assim, a boa prática é usar um **usuário somente leitura**.
 - O HTML contém o seu **schema** (nomes, tipos, comentários), mas nenhum dado.
   Trate como qualquer documento interno.
@@ -216,7 +222,7 @@ que não fazem sentido no seu projeto.
 Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md):
 
 - [x] Usar estatísticas reais de uso (`pg_stat_user_tables`, `pg_stat_user_indexes`) para achar **índices não usados e tabelas nunca lidas**
-- [ ] Tamanho das tabelas em disco e tamanho do nó pelo tamanho
+- [x] Tamanho das tabelas em disco e tamanho do nó pelo tamanho
 - [ ] Diff entre dois snapshots ("o que mudou nesta migration?")
 - [ ] Views e materialized views como nós do grafo
 - [ ] Arquivo de configuração (`dbsight.toml`) para limites e regras ignoradas

@@ -315,3 +315,85 @@ def test_usage_stats_roundtrip():
     t = _used(tbl("t", indexes=[Index("ix", ["id"], scans=4)]), reads=3, writes=2)
     back = Schema.from_dict(Schema(tables=[t], stats_days=12.5).to_dict())
     assert back.stats_days == 12.5 and back.tables[0].reads == 3 and back.tables[0].indexes[0].scans == 4
+
+
+# ----------------------------------------------------------------- sizes on disk
+
+
+def test_human_bytes():
+    from dbsight.analysis import human_bytes
+
+    assert [human_bytes(n) for n in (0, 900, 1024, 8192, 1536, 3 * 1024**2, 5 * 1024**3)] == [
+        "0 bytes", "900 bytes", "1 kB", "8 kB", "1.5 kB", "3 MB", "5 GB"]
+
+
+def test_index_findings_say_how_much_space_they_free():
+    ix = Index("ix_orders_status", ["status"], scans=0, size_bytes=48 * 1024**2)
+    t = _used(tbl("orders", cols=("id", "status"), indexes=[ix]), reads=900)
+    [f] = _findings(Schema(tables=[t], dialect="postgresql", stats_days=40), "unused-index")
+    assert f.detail.endswith("Dropping it frees ~48 MB.") and f.severity == "low"
+
+    dup = tbl("t", cols=("id", "a"), indexes=[Index("ix1", ["a"], size_bytes=2048), Index("ix2", ["a"])])
+    [f] = _findings(Schema(tables=[dup]), "redundant-index")
+    assert "ix2" in f.title and "frees" not in f.detail  # unknown size: no claim
+    dup.indexes.reverse()
+    [f] = _findings(Schema(tables=[dup]), "redundant-index")
+    assert "ix1" in f.title and f.detail.endswith("Dropping it frees ~2 kB.") and f.severity == "low"
+
+
+def test_unread_table_mentions_its_size():
+    t = _used(tbl("events", rows=5_000), 0, 0)
+    t.total_bytes = 3 * 1024**3
+    [f] = _findings(Schema(tables=[t], dialect="postgresql", stats_days=30), "unread-table")
+    assert f.detail.endswith("It takes 3 GB on disk.") and f.severity == "low"
+
+
+def test_sizes_and_notes_roundtrip():
+    t = tbl("t", indexes=[Index("ix", ["id"], size_bytes=8192)])
+    t.total_bytes, t.index_bytes = 40960, 16384
+    back = Schema.from_dict(Schema(tables=[t], notes=["no grant"]).to_dict())
+    bt = back.tables[0]
+    assert (bt.total_bytes, bt.index_bytes, bt.indexes[0].size_bytes, back.notes) == (40960, 16384, 8192, ["no grant"])
+    old = Schema.from_dict({"tables": [{"name": "t", "indexes": [{"name": "ix", "columns": ["id"]}]}]})
+    assert old.tables[0].total_bytes is None and old.tables[0].indexes[0].size_bytes is None and old.notes == []
+
+
+def test_sqlite_sizes_from_dbstat(demo_db):
+    from dbsight.introspect import introspect
+
+    schema = introspect(f"sqlite:///{demo_db}")
+    orders = schema.table("cart_items")
+    [ix] = [ix for ix in orders.indexes if ix.name == "ix_cart_items_product_id"]
+    assert 0 < ix.size_bytes <= orders.index_bytes < orders.total_bytes
+    assert all(t.total_bytes for t in schema.tables) and schema.notes == []
+    assert all(t.total_bytes is None for t in introspect(f"sqlite:///{demo_db}", stats=False).tables)
+
+
+class _FailingConn:
+    """Stands in for a connection whose statistics queries fail with ``error``."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def execute(self, *args, **kwargs):
+        raise RuntimeError(self.error)
+
+    def rollback(self):
+        pass
+
+
+def test_missing_size_sources_are_explained():
+    from sqlalchemy import text
+
+    from dbsight.introspect import MYSQL_INDEX_STATS_NOTE, SQLITE_DBSTAT_NOTE, _mysql_index_sizes, _sqlite_sizes
+
+    schema = Schema(tables=[tbl("t", indexes=[Index("ix", ["id"])])])
+    _mysql_index_sizes(_FailingConn("(1142, \"SELECT command denied to user 'app'@'%' for table "
+                                    "'innodb_index_stats'\")"), schema, None, text)
+    _sqlite_sizes(_FailingConn("no such table: dbstat"), schema, text)
+    assert schema.notes == [MYSQL_INDEX_STATS_NOTE, SQLITE_DBSTAT_NOTE]
+    assert schema.tables[0].indexes[0].size_bytes is None
+
+    quiet = Schema(tables=[tbl("t")])
+    _mysql_index_sizes(_FailingConn("Table 'mysql.innodb_index_stats' doesn't exist"), quiet, None, text)
+    assert quiet.notes == []  # not a permission problem: nothing the user can grant
