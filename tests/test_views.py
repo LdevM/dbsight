@@ -170,6 +170,9 @@ def test_html_payload_and_exports():
     dot = to_dot(r)
     assert '"mv" -> "v" [style=dotted' in dot and '"v" [shape=hexagon' in dot
     assert "1 view · 1 materialized view" in to_text(r)
+    from dbsight.render import to_markdown
+
+    assert "|\n\nViews: 1 view · 1 materialized view" in to_markdown(r)
 
 
 def test_cli_no_views(demo_db, capsys):
@@ -223,10 +226,11 @@ def test_diff_output_lists_view_changes():
     assert d.summary()["views_added"] == 1 and d.summary()["views_changed"] == 1
     assert d.tables("changed") == []
     text = to_diff_text(d, verbose=True)
-    assert "1 view: 1 added" not in text and "2 views: 1 added · 0 removed · 1 changed" in text
+    assert "2 views: 1 added · 0 removed · 1 changed (2 changes)" in text and "0 tables" not in text
     assert "~ view a (definition changed)" in text and "+WHERE id > 1" in text
     assert "+ view b (1 column, reads users)" in text
     md = to_diff_markdown(d)
+    assert "|\n\nViews: 1 added" in md  # a blank line, or the line joins the table
     assert "- ✏️ view `a` changed (definition changed)" in md and "  +WHERE id > 1" in md
 
 

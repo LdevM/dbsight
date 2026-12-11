@@ -192,8 +192,9 @@ def to_markdown(report: Report) -> str:
         "",
     ]
     if "views" in s:
-        out[-1:] = [f"Views: {_views_count(s).removeprefix(' · ')} "
-                    f"({s['view_dependencies']} dependencies on tables and views).", ""]
+        # after the blank line: a text line right below a Markdown table becomes one of its rows
+        out += [f"Views: {_views_count(s).removeprefix(' · ')} "
+                f"({s['view_dependencies']} dependencies on tables and views).", ""]
     for sev in SEVERITIES:
         fs = [f for f in report.findings if f.severity == sev]
         if not fs:
@@ -292,13 +293,15 @@ def _change_line(c: Change) -> str:
 def _diff_counts(d: SchemaDiff) -> str:
     s = d.summary()
     tables = s["tables_added"] + s["tables_removed"] + s["tables_changed"]
-    out = (f"{tables} {'table' if tables == 1 else 'tables'}: {s['tables_added']} added · "
-           f"{s['tables_removed']} removed · {s['tables_changed']} changed")
+    parts = []
     views = s["views_added"] + s["views_removed"] + s["views_changed"]
+    if tables or not views:
+        parts.append(f"{tables} {'table' if tables == 1 else 'tables'}: {s['tables_added']} added · "
+                     f"{s['tables_removed']} removed · {s['tables_changed']} changed")
     if views:
-        out += (f"; {views} {'view' if views == 1 else 'views'}: {s['views_added']} added · "
-                f"{s['views_removed']} removed · {s['views_changed']} changed")
-    return out + f" ({s['changes']} {'change' if s['changes'] == 1 else 'changes'})"
+        parts.append(f"{views} {'view' if views == 1 else 'views'}: {s['views_added']} added · "
+                     f"{s['views_removed']} removed · {s['views_changed']} changed")
+    return "; ".join(parts) + f" ({s['changes']} {'change' if s['changes'] == 1 else 'changes'})"
 
 
 def to_diff_text(d: SchemaDiff, color: bool = False, verbose: bool = False) -> str:
@@ -365,8 +368,8 @@ def to_diff_markdown(d: SchemaDiff) -> str:
         "",
     ]
     if s["views_added"] + s["views_removed"] + s["views_changed"]:
-        out[-1:] = [f"Views: {s['views_added']} added · {s['views_removed']} removed · "
-                    f"{s['views_changed']} changed.", ""]
+        out += [f"Views: {s['views_added']} added · {s['views_removed']} removed · "
+                f"{s['views_changed']} changed.", ""]
     out += [f"> note: {n}" for n in d.notes] + ([""] if d.notes else [])
 
     out += ["### Schema changes", ""]
