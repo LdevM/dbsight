@@ -4,6 +4,7 @@
     dbsight report   URL   -> findings in the terminal / Markdown / JSON (CI friendly)
     dbsight export   URL   -> Mermaid, Graphviz DOT, JSON report or schema snapshot
     dbsight diff OLD NEW   -> what changed between two schemas, and which findings it brought
+    dbsight init           -> write a starter dbsight.toml
     dbsight demo           -> try it on a bundled sample database
 """
 
@@ -19,7 +20,8 @@ import webbrowser
 from pathlib import Path
 
 from . import __version__
-from .analysis import RULES, SEVERITIES, analyze
+from .analysis import RULE_NAMES, SEVERITIES, Ignore, analyze
+from .config import CONFIG_FILE, Config, ConfigError, init_text, resolve_config
 from .diff import STATS_RULES, diff, exclude_tables, without_views
 from .introspect import IntrospectionError, introspect
 from .model import Schema
@@ -34,8 +36,6 @@ from .render import (
     to_mermaid,
     to_text,
 )
-
-RULE_NAMES = sorted({r.__name__.removeprefix("rule_").replace("_", "-") for r in RULES})
 
 
 def _mask(url: str) -> str:
@@ -107,6 +107,49 @@ def _common(p: argparse.ArgumentParser, url: bool = True, stats: bool = True) ->
     if stats:
         p.add_argument("--no-stats", action="store_true",
                        help="don't collect row counts, usage counters or sizes on disk")
+    p.add_argument("--config", metavar="PATH",
+                   help=f"read options from this file (default: the nearest {CONFIG_FILE}, or "
+                        "pyproject.toml with [tool.dbsight], from here up)")
+    p.add_argument("--no-config", action="store_true", help="ignore any config file")
+
+
+def _apply_config(args) -> None:
+    """Merge the config file into ``args``: the command line always wins. -s and
+    --fail-on replace the file's value; -x and --ignore add to it."""
+    try:
+        cfg = resolve_config(args.config, args.no_config)
+    except ConfigError as exc:
+        raise SystemExit(f"error: {exc}") from None
+    args.cfg = cfg
+    if cfg.path:
+        print(f"config: {_shown_path(cfg.path)}", file=sys.stderr)
+    for w in cfg.warnings:
+        print(f"warning: {w}", file=sys.stderr)
+    args.schema = args.schema or cfg.schemas
+    args.exclude = cfg.exclude + (args.exclude or [])
+    args.no_views = args.no_views or cfg.views is False
+    if hasattr(args, "no_stats"):
+        args.no_stats = args.no_stats or cfg.stats is False
+    if hasattr(args, "fail_on"):
+        args.fail_on = args.fail_on or cfg.fail_on
+    if hasattr(args, "with_stats"):
+        args.with_stats = args.with_stats or bool(cfg.diff_with_stats)
+    args.ignores = cfg.ignore + [Ignore(rule) for rule in args.ignore or []]
+
+
+def _shown_path(path: Path) -> str:
+    """Relative to the working directory: reports may be shared, home folders shouldn't."""
+    try:
+        return os.path.relpath(path.resolve(), Path.cwd().resolve())
+    except ValueError:  # another drive on Windows
+        return path.name
+
+
+def _analyze(schema: Schema, args):
+    cfg: Config = args.cfg
+    report = analyze(schema, ignore=args.ignores, thresholds=cfg.thresholds)
+    report.config = _shown_path(cfg.path) if cfg.path else None
+    return report
 
 
 def _color(output: str | None) -> bool:
@@ -121,7 +164,7 @@ def _fails(findings, fail_on: str | None) -> bool:
 
 
 def cmd_html(args) -> int:
-    report = analyze(load_schema(args.url, args), ignore=args.ignore or [])
+    report = _analyze(load_schema(args.url, args), args)
     out = Path(args.output)
     out.write_text(to_html(report), encoding="utf-8")
     s = report.summary()
@@ -133,7 +176,7 @@ def cmd_html(args) -> int:
 
 
 def cmd_report(args) -> int:
-    report = analyze(load_schema(args.url, args), ignore=args.ignore or [])
+    report = _analyze(load_schema(args.url, args), args)
     if args.format == "markdown":
         text = to_markdown(report)
     elif args.format == "json":
@@ -149,7 +192,7 @@ def cmd_export(args) -> int:
     if args.format == "schema":
         text = json.dumps(schema.to_dict(), indent=2, ensure_ascii=False) + "\n"
     else:
-        report = analyze(schema, ignore=args.ignore or [])
+        report = _analyze(schema, args)
         if args.format == "mermaid":
             text = to_mermaid(report, include_inferred=not args.no_inferred, columns=not args.no_columns)
         elif args.format == "dot":
@@ -172,7 +215,8 @@ def cmd_diff(args) -> int:
     exclude = args.exclude or []
     old = exclude_tables(load_schema(args.old, args), exclude)
     new = exclude_tables(load_schema(args.new, args), exclude)
-    result = diff(old, new, ignore=args.ignore or [], with_stats=args.with_stats,
+    result = diff(old, new, ignore=args.ignores, with_stats=args.with_stats, thresholds=args.cfg.thresholds,
+                  config=_shown_path(args.cfg.path) if args.cfg.path else None,
                   old_label=_label(args.old, old), new_label=_label(args.new or os.environ.get("DATABASE_URL"), new))
     if args.format == "markdown":
         text = to_diff_markdown(result)
@@ -190,10 +234,19 @@ def cmd_demo(args) -> int:
     tmp = Path(tempfile.gettempdir()) / "dbsight-demo.db"
     build_demo_db(tmp)
     args.url = str(tmp)
-    args.schema = args.exclude = args.ignore = None
+    args.schema, args.exclude, args.ignores, args.cfg = None, [], [], Config()  # never a config file
     args.no_stats = args.no_views = False
     print(f"demo database: {tmp}", file=sys.stderr)
     return cmd_html(args)
+
+
+def cmd_init(args) -> int:
+    out = Path(args.output)
+    if out.exists() and not args.force:
+        raise SystemExit(f"error: {out} already exists (use --force to overwrite it)")
+    out.write_text(init_text(), encoding="utf-8")
+    print(f"wrote {out}: uncomment what you want to change", file=sys.stderr)
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -206,7 +259,8 @@ def build_parser() -> argparse.ArgumentParser:
                "  dbsight report mysql+pymysql://root@localhost/shop -v\n"
                "  dbsight report $DATABASE_URL --fail-on high      # in CI\n"
                "  dbsight export app.db -f mermaid -o schema.md\n"
-               "  dbsight diff schema.json $DATABASE_URL -f markdown --fail-on high",
+               "  dbsight diff schema.json $DATABASE_URL -f markdown --fail-on high\n"
+               "  dbsight init                                     # starter dbsight.toml",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("-V", "--version", action="version", version=f"dbsight {__version__}")
@@ -257,6 +311,11 @@ def build_parser() -> argparse.ArgumentParser:
                          "not migrations")
     df.set_defaults(func=cmd_diff)
 
+    i = sub.add_parser("init", help=f"write a starter {CONFIG_FILE} with every option commented out")
+    i.add_argument("-o", "--output", default=CONFIG_FILE, help=f"file to write (default: {CONFIG_FILE})")
+    i.add_argument("--force", action="store_true", help="overwrite the file if it exists")
+    i.set_defaults(func=cmd_init)
+
     d = sub.add_parser("demo", help="open the graph of a bundled sample database")
     d.add_argument("-o", "--output", default="dbsight-demo.html")
     d.add_argument("--no-open", dest="open", action="store_false", help="don't open the browser")
@@ -266,6 +325,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if hasattr(args, "config"):
+        _apply_config(args)
     return args.func(args)
 
 

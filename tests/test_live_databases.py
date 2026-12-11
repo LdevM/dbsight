@@ -251,3 +251,34 @@ def test_live_views(dialect):
     }
     # with v_audit gone, audit_log is an orphan again
     assert ("orphan-table", "audit_log") in {(f.rule, f.table) for f in d.new_findings}
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_config(dialect, tmp_path, capsys):
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    _load_fixture(url)
+    import json
+
+    from dbsight.cli import main
+
+    cfg = tmp_path / "dbsight.toml"
+    cfg.write_text("""
+exclude = ["wishlists"]
+fail-on = "high"
+[thresholds]
+hub-min-degree = 1
+[[ignore]]
+rule = "no-primary-key"
+tables = ["audit_log"]
+reason = "append-only"
+""")
+    code = main(["report", url, "--config", str(cfg), "-f", "json"])
+    report = json.loads(capsys.readouterr().out)
+    assert code == (1 if any(f["severity"] == "high" for f in report["findings"]) else 0)  # fail-on from the file
+    assert "wishlists" not in {t["name"] for t in report["schema"]["tables"]}
+    [ignored] = report["ignored"]
+    assert (ignored["rule"], ignored["table"], ignored["reason"]) == ("no-primary-key", "audit_log", "append-only")
+    assert any(f["rule"] == "hub-table" for f in report["findings"])
+    assert main(["report", url, "--config", str(cfg), "--no-config", "--fail-on", "high"]) == 1

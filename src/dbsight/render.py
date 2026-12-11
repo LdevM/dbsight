@@ -12,7 +12,7 @@ from importlib import resources
 from typing import TYPE_CHECKING
 
 from . import REPO_URL, __version__
-from .analysis import SEVERITIES, Finding, Report
+from .analysis import SEVERITIES, Finding, IgnoredFinding, Report
 from .diff import VIEW_OBJECTS, _ws, definition_diff
 
 if TYPE_CHECKING:
@@ -54,12 +54,14 @@ def html_payload(report: Report) -> dict:
             "version": __version__,
             "repo": REPO_URL,
             "notes": report.schema.notes,
+            "config": report.config,
         },
         "summary": report.summary(),
         "tables": tables,
         "views": views,
         "edges": [asdict(e) for e in report.edges],
         "findings": [asdict(f) for f in report.findings],
+        "ignored": [i.to_dict() for i in report.ignored],
     }
 
 
@@ -205,8 +207,61 @@ def to_markdown(report: Report) -> str:
             if f.suggestion:
                 out += ["```sql", f.suggestion, "```", ""]
     if not report.findings:
-        out.append("No issues found. ✨")
-    return "\n".join(out) + "\n"
+        out += ["No issues found. ✨", ""]
+    out += _md_ignored(report.ignored, report.config)
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+# --------------------------------------------------------------------------- #
+# Ignored findings: always shown, so a hidden problem isn't a forgotten one
+# --------------------------------------------------------------------------- #
+
+
+def _ignored_counts(ignored: list[IgnoredFinding]) -> str:
+    """Like "2 no-primary-key, 1 inferred-relation"."""
+    counts: dict[str, int] = {}
+    for i in ignored:
+        counts[i.finding.rule] = counts.get(i.finding.rule, 0) + 1
+    return ", ".join(f"{n} {rule}" for rule, n in sorted(counts.items(), key=lambda x: (-x[1], x[0])))
+
+
+def _ignored_by(ignored: list[IgnoredFinding], config: str | None) -> str:
+    sources = []
+    if any(i.source != "cli" for i in ignored):
+        sources.append(config or "config")
+    if any(i.source == "cli" for i in ignored):
+        sources.append("--ignore")
+    return " and ".join(sources)
+
+
+def _ignored_note(i: IgnoredFinding, config: str | None) -> str:
+    by = "--ignore" if i.source == "cli" else (config or i.source)
+    return f"{i.reason} ({by})" if i.reason else by
+
+
+def _md_ignored(ignored: list[IgnoredFinding], config: str | None, title: str = "Ignored") -> list[str]:
+    if not ignored:
+        return []
+    out = [f"<details><summary>🙈 {title} ({len(ignored)}): {_ignored_counts(ignored)}, "
+           f"by {_html_escape(_ignored_by(ignored, config))}</summary>", ""]
+    out += [f"- {_ICON[i.finding.severity]} {i.finding.title} · `{i.finding.rule}` · "
+            f"{_ignored_note(i, config)}" for i in ignored]
+    return out + ["", "</details>", ""]
+
+
+def _text_ignored(ignored: list[IgnoredFinding], config: str | None, st, verbose: bool,
+                  indent: str = "  ", what: str = "findings") -> list[str]:
+    if not ignored:
+        return []
+    noun = what if len(ignored) != 1 else what.removesuffix("s")
+    lines = [indent + st(f"Ignored: {len(ignored)} {noun} hidden by {_ignored_by(ignored, config)} "
+                         f"({_ignored_counts(ignored)})", "35")]
+    if verbose:
+        for i in ignored:
+            title = re.sub(r"`([^`]+)`", lambda m: st(m.group(1), "1"), i.finding.title)
+            lines.append(f"{indent}  {st('-', '35')} {title}  {st(i.finding.rule, '2')}  "
+                         + st(_ignored_note(i, config), "2"))
+    return lines + [""]
 
 
 def _views_count(s: dict) -> str:
@@ -246,8 +301,9 @@ def to_text(report: Report, color: bool = False, verbose: bool = False) -> str:
         "",
     ]
     if not report.findings:
-        lines.append(st("  No issues found. ✨", "32"))
-        return "\n".join(lines) + "\n"
+        lines += [st("  No issues found. ✨", "32"), ""]
+        lines += _text_ignored(report.ignored, report.config, st, verbose)
+        return "\n".join(lines).rstrip("\n") + "\n"
 
     counts = "  ".join(st(f"{s['findings'][sev]} {sev}", _SEV_COLOR[sev]) for sev in SEVERITIES)
     lines += [f"  Findings: {counts}", ""]
@@ -260,7 +316,10 @@ def to_text(report: Report, color: bool = False, verbose: bool = False) -> str:
                 for sql_line in f.suggestion.splitlines():
                     lines.append(f"         {st(sql_line, '32')}")
             lines.append("")
-    return "\n".join(lines) + "\n"
+    if not verbose:
+        lines.append("")
+    lines += _text_ignored(report.ignored, report.config, st, verbose)
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 # --------------------------------------------------------------------------- #
@@ -350,6 +409,7 @@ def to_diff_text(d: SchemaDiff, color: bool = False, verbose: bool = False) -> s
         lines += ["  No new or resolved findings.", ""]
     findings(st("New findings", "31;1" if d.new_findings else "1"), d.new_findings, True)
     findings(st("Resolved findings", "32;1"), d.resolved_findings, False)
+    lines += _text_ignored(d.ignored_findings, d.config, st, verbose, what="new findings")
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
@@ -404,6 +464,7 @@ def to_diff_markdown(d: SchemaDiff) -> str:
         out += [f"### Resolved findings ({len(d.resolved_findings)})", ""]
         out += [f"- ✅ {f.title} · `{f.rule}`" for f in d.resolved_findings]
         out.append("")
+    out += _md_ignored(d.ignored_findings, d.config, "Ignored new findings")
     return "\n".join(out).rstrip("\n") + "\n"
 
 

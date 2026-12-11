@@ -42,6 +42,7 @@ Every finding comes with an explanation and, when possible, the SQL to fix it.
 - 🧠 **Inferred relations**: finds `<thing>_id` columns that point at a `<things>` table without a foreign key, and draws them as dashed lines.
 - 📄 **Single self-contained HTML file**: works offline, no server, easy to attach to a ticket or PR.
 - 🤖 **CI-ready**: `dbsight report --fail-on high` fails the build when someone adds a table without a primary key.
+- ⚙️ **Project config**: thresholds, ignored rules (everywhere or per table) and default options in `dbsight.toml` or `pyproject.toml`; reports always list what was ignored. See [Configuration](#configuration-dbsighttoml).
 - 🔀 **Schema diff**: `dbsight diff` shows what a migration added, removed or changed, and which findings it introduced or resolved, as text, a Markdown PR comment or JSON.
 - 🔁 **Exports**: Mermaid (renders on GitHub), Graphviz DOT, JSON, Markdown.
 - 🔒 **Read-only**: reads catalog metadata only. Your data is never read (except the optional row count on SQLite) and never leaves your machine.
@@ -95,9 +96,10 @@ dbsight html --open
 | `dbsight report [URL]` | Prints the findings. `-v` explains each one and shows the SQL fix. `-f markdown\|json` for other formats. `--fail-on SEVERITY` exits with code 1 if there is a finding at that severity or worse. |
 | `dbsight export [URL]` | `-f mermaid` (ER diagram), `dot` (Graphviz), `json` (full report) or `schema` (snapshot to analyze later without a connection). |
 | `dbsight diff OLD [NEW]` | Compares two schemas (snapshot, URL or SQLite file, in any combination; `NEW` defaults to `$DATABASE_URL`): tables, columns, primary keys, foreign keys, indexes and views added, removed or changed, plus the findings the change introduced or resolved. `-f markdown\|json`, `-v` and `--fail-on SEVERITY` (only *new* findings count). See [Reviewing migrations](#reviewing-migrations-schema-diff). |
+| `dbsight init` | Writes a starter `dbsight.toml` with every option commented out (`--force` overwrites). See [Configuration](#configuration-dbsighttoml). |
 | `dbsight demo` | Builds a sample database with planted problems and opens its graph. |
 
-Options shared by `html`, `report` and `export` (`diff` takes `-s`, `-x`, `--ignore` and `--no-views` too):
+Options shared by `html`, `report` and `export` (`diff` takes all but `--no-stats` too):
 
 | Option | Description |
 |---|---|
@@ -106,6 +108,8 @@ Options shared by `html`, `report` and `export` (`diff` takes `-s`, `-x`, `--ign
 | `--ignore RULE` | Don't report a rule, e.g. `--ignore hub-table`. Repeatable. |
 | `--no-stats` | Don't collect row counts, usage counters or sizes on disk. |
 | `--no-views` | Leave views and materialized views out (they are read by default). |
+| `--config PATH` | Read options from this file instead of the nearest `dbsight.toml` / `pyproject.toml`. |
+| `--no-config` | Ignore any config file. |
 
 ### Examples
 
@@ -134,6 +138,57 @@ dbsight export "$DATABASE_URL" -f schema -o before.json
 alembic upgrade head   # or your migration tool
 dbsight diff before.json "$DATABASE_URL" -v
 ```
+
+## Configuration (dbsight.toml)
+
+Keep thresholds, ignored findings and default options with your project instead of
+repeating flags. `dbsight init` writes a starter file with every option commented out.
+dbsight looks for `dbsight.toml`, or a `[tool.dbsight]` section in `pyproject.toml`, from
+the current directory up (`dbsight.toml` wins when a folder has both); `--config PATH` names
+a file and `--no-config` skips it.
+
+```toml
+# dbsight.toml (in pyproject.toml, put the same keys under [tool.dbsight])
+schemas = ["public", "billing"]   # like -s
+exclude = ["django_*", "tmp_*"]   # like -x
+views = true                      # false = --no-views
+stats = true                      # false = --no-stats
+fail-on = "high"                  # report and diff
+
+[diff]
+with-stats = false
+
+[thresholds]
+wide-table-columns = 40           # wide-table: more columns than this
+hub-min-degree = 8                # hub-table: at least this many relationships
+min-stats-days = 7                # unused-index, unread-table: days of counters needed
+small-table-rows = 1000           # fk-without-index is low below this many rows
+isolated-cluster-min-tables = 2   # isolated-cluster: islands at least this big
+
+[[ignore]]                        # without "tables": the rule is ignored everywhere
+rule = "inferred-relation"
+
+[[ignore]]
+rule = "no-primary-key"
+tables = ["audit_log", "staging.*"]   # globs on the name or schema.name
+reason = "append-only log, no primary key by design"
+
+[[ignore]]
+rule = "*"                        # every rule, on these tables only
+tables = ["legacy_*"]
+```
+
+- **The command line always wins**: `-s` and `--fail-on` replace the file's value; `-x` and
+  `--ignore` add to it. `dbsight demo` never reads a config file.
+- **Mistakes are errors, not silence**: an unknown key, a rule that doesn't exist or a value of
+  the wrong type stops dbsight with the file, the key and a hint
+  (`dbsight.toml: [thresholds] wide-table-colums: unknown key (did you mean wide-table-columns?)`).
+- **Ignored isn't forgotten**: every report says what was hidden and why. The terminal prints
+  `Ignored: 3 findings hidden by dbsight.toml (2 inferred-relation, 1 no-primary-key)` (`-v` lists
+  them with the reason), Markdown adds a folded "Ignored" section, JSON an `ignored` array, the HTML
+  a greyed "Ignored by configuration" list under the issues, and `dbsight diff` counts the new
+  findings an ignore hid. Findings hidden with `--ignore` are listed the same way.
+- `dbsight diff` uses the same config for both sides, so a threshold never turns an old finding into a new one.
 
 ## The interactive graph
 
@@ -219,8 +274,9 @@ GitHub Actions running your migrations against a throwaway database:
     path: dbsight.html
 ```
 
-`--fail-on` accepts `high`, `medium`, `low` or `info`. Use `--ignore` for rules that
-don't apply to your project.
+`--fail-on` accepts `high`, `medium`, `low` or `info`. For rules or tables that don't
+apply to your project, commit a [`dbsight.toml`](#configuration-dbsighttoml) with `[[ignore]]`
+entries (and a `reason`), or use `--ignore RULE`.
 
 ### Reviewing migrations (schema diff)
 
@@ -274,7 +330,7 @@ How the comparison works:
 - **Statistics are left out** by default: row counts, usage counters and sizes follow traffic, not
   migrations, and a freshly migrated CI database is always empty. So `unused-index`, `unread-table` and
   `empty-table` are not compared, and severities that depend on row counts use their default.
-  `--with-stats` keeps them.
+  `--with-stats` (or `with-stats = true` under `[diff]` in `dbsight.toml`) keeps them.
 - **Views** are matched by name: added, removed, or changed when their definition (ignoring whitespace)
   or kind (view ↔ materialized view) changed; `-v` shows the definition diff. When one side has no view
   information (a snapshot from an older dbsight, or `--no-views`), views are left out of both sides
@@ -317,7 +373,7 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 - [x] Table size on disk and node size by size
 - [x] Diff between two snapshots ("what changed in this migration?")
 - [x] Views and materialized views as graph nodes
-- [ ] Config file (`dbsight.toml`) for thresholds and ignored rules
+- [x] Config file (`dbsight.toml`) for thresholds and ignored rules
 - [ ] **Reports that scale to big schemas**: `report --group-by rule|table`, repeated findings folded into
   one block (one explanation, then the list of fixes), a "top actions" summary to start with, and a finer `-v`
   (e.g. only for some rules)

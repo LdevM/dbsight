@@ -21,7 +21,7 @@ classifiers = [
     "Topic :: Database",
     "Topic :: Software Development :: Quality Assurance",
 ]
-dependencies = ["SQLAlchemy>=2.0"]
+dependencies = ["SQLAlchemy>=2.0", "tomli>=1.1; python_version < \"3.11\""]
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.1"]

@@ -39,10 +39,26 @@ All notable changes to this project are documented here. The format follows
   and in `dbsight diff` (view added, removed, definition or kind changed; `-v` shows the definition diff).
 - `unread-materialized-view` rule (PostgreSQL, info): materialized views never read since the statistics
   were last reset, with the same 7-day minimum. Skipped when another view reads them.
+- Project config: `dbsight.toml`, or `[tool.dbsight]` in `pyproject.toml`, found from the current directory
+  up (`--config PATH` names one, `--no-config` skips it). It sets defaults for `-s`, `-x`, `--no-views`,
+  `--no-stats`, `--fail-on` and `diff --with-stats`, the rule thresholds (`wide-table-columns`,
+  `hub-min-degree`, `min-stats-days`, `small-table-rows`, `isolated-cluster-min-tables`) and `[[ignore]]`
+  entries that hide a rule everywhere or on tables matching globs, with an optional `reason`. The command
+  line always wins (`-s`/`--fail-on` replace, `-x`/`--ignore` add). Unknown keys, unknown rules and wrong
+  types are errors that name the file and key and suggest the closest valid name.
+- Ignored findings are never silent: text (`-v` lists them with the reason), Markdown, JSON (`ignored`),
+  the HTML ("Ignored by configuration", greyed out) and `dbsight diff` (new findings an ignore hid) say
+  what was hidden, by the config file or by `--ignore`, and which config file was used.
+- `dbsight init` writes a starter `dbsight.toml` with every option commented out.
+- New dependency on Python 3.10 only: `tomli` (3.11+ uses the standard library's `tomllib`).
 
 ### Changed
 
 - A table that a view reads is no longer reported by `orphan-table` nor counted as an orphan.
+- Findings hidden with `--ignore` are listed as ignored instead of vanishing.
+- Python API: the module constants `WIDE_TABLE_COLUMNS`, `HUB_MIN_DEGREE`, `SMALL_TABLE_ROWS` and
+  `MIN_STATS_DAYS` became fields of `analysis.Thresholds` (`analyze(schema, thresholds=...)`); `analyze` and
+  `diff` take `Ignore` entries besides rule names, and the hidden findings land in `Report.ignored`.
 
 ## [0.1.0] - 2026-12-10
 
