@@ -291,6 +291,13 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
 - [x] Diff entre dois snapshots ("o que mudou nesta migration?")
 - [ ] Views e materialized views como nós do grafo
 - [ ] Arquivo de configuração (`dbsight.toml`) para limites e regras ignoradas
+- [ ] **Relatórios que escalam para schemas grandes**: `report --group-by rule|table`, achados repetidos
+  agrupados num bloco só (uma explicação e depois a lista de correções), um resumo de "principais ações" para
+  começar e um `-v` mais fino (ex.: só para algumas regras)
+- [ ] **Contexto para assistentes de IA** (`dbsight context`): um resumo compacto em Markdown para colar no
+  Claude, Cursor, ChatGPT e afins: uma linha por tabela (colunas, chaves, linhas, tamanho), achados sem
+  repetição com ids estáveis (`F12`) e o SQL de correção, mais os avisos que evitam conclusões erradas (idade
+  das estatísticas, notas, o que o dbsight já descartou). `--focus TABELA --depth N` manda só parte de um banco grande
 - [ ] Imagem Docker
 - [ ] **Supabase**: conectar com a connection string do projeto (direta ou pooler), tratar os schemas
   internos (`auth`, `storage`, `realtime`...) e mostrar as políticas de Row Level Security nos detalhes da tabela
@@ -299,6 +306,7 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
 - [ ] **Supabase Edge Functions**: inventário e estatísticas de invocações/erros pela Management API do Supabase
 - [ ] **Análises de segurança**: tabelas expostas sem Row Level Security, funções `SECURITY DEFINER` sem
   `search_path` fixo, permissões amplas para `PUBLIC`/`anon`, colunas que parecem segredos em texto puro
+- [ ] **Servidor MCP**: deixar agentes de IA consultarem diretamente o schema, os achados e as dependências das views
 
 ## Uso de IA
 

@@ -288,6 +288,13 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 - [x] Diff between two snapshots ("what changed in this migration?")
 - [ ] Views and materialized views as graph nodes
 - [ ] Config file (`dbsight.toml`) for thresholds and ignored rules
+- [ ] **Reports that scale to big schemas**: `report --group-by rule|table`, repeated findings folded into
+  one block (one explanation, then the list of fixes), a "top actions" summary to start with, and a finer `-v`
+  (e.g. only for some rules)
+- [ ] **Context for AI assistants** (`dbsight context`): a compact Markdown summary to paste into Claude,
+  Cursor, ChatGPT and the like: one line per table (columns, keys, rows, size), deduplicated findings with
+  stable ids (`F12`) and their SQL fixes, plus the caveats that prevent wrong conclusions (statistics age,
+  notes, what dbsight already ruled out). `--focus TABLE --depth N` sends only part of a big database
 - [ ] Docker image
 - [ ] **Supabase**: connect with the project's connection string (direct or pooler), handle its built-in
   schemas (`auth`, `storage`, `realtime`...) and show Row Level Security policies in table details
@@ -296,6 +303,7 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 - [ ] **Supabase Edge Functions**: inventory and invocation/error stats through the Supabase Management API
 - [ ] **Security checks**: tables exposed without Row Level Security, `SECURITY DEFINER` functions without a
   fixed `search_path`, broad grants to `PUBLIC`/`anon`, columns that look like plaintext secrets
+- [ ] **MCP server**: let AI agents query the schema, findings and view dependencies directly
 
 ## AI usage
 
