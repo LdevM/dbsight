@@ -41,6 +41,7 @@ Every finding comes with an explanation and, when possible, the SQL to fix it.
 - 🧠 **Inferred relations**: finds `<thing>_id` columns that point at a `<things>` table without a foreign key, and draws them as dashed lines.
 - 📄 **Single self-contained HTML file**: works offline, no server, easy to attach to a ticket or PR.
 - 🤖 **CI-ready**: `dbsight report --fail-on high` fails the build when someone adds a table without a primary key.
+- 🔀 **Schema diff**: `dbsight diff` shows what a migration added, removed or changed, and which findings it introduced or resolved, as text, a Markdown PR comment or JSON.
 - 🔁 **Exports**: Mermaid (renders on GitHub), Graphviz DOT, JSON, Markdown.
 - 🔒 **Read-only**: reads catalog metadata only. Your data is never read (except the optional row count on SQLite) and never leaves your machine.
 - 🗄️ **Any database SQLAlchemy supports**: tested in CI on PostgreSQL, MySQL and SQLite; SQL Server, Oracle, MariaDB and others should work through their SQLAlchemy dialects (reports welcome!).
@@ -92,9 +93,10 @@ dbsight html --open
 | `dbsight html [URL]` | Generates the interactive graph (`dbsight.html` by default). `--open` opens it in the browser. |
 | `dbsight report [URL]` | Prints the findings. `-v` explains each one and shows the SQL fix. `-f markdown\|json` for other formats. `--fail-on SEVERITY` exits with code 1 if there is a finding at that severity or worse. |
 | `dbsight export [URL]` | `-f mermaid` (ER diagram), `dot` (Graphviz), `json` (full report) or `schema` (snapshot to analyze later without a connection). |
+| `dbsight diff OLD [NEW]` | Compares two schemas (snapshot, URL or SQLite file, in any combination; `NEW` defaults to `$DATABASE_URL`): tables, columns, primary keys, foreign keys and indexes added, removed or changed, plus the findings the change introduced or resolved. `-f markdown\|json`, `-v` and `--fail-on SEVERITY` (only *new* findings count). See [Reviewing migrations](#reviewing-migrations-schema-diff). |
 | `dbsight demo` | Builds a sample database with planted problems and opens its graph. |
 
-Options shared by `html`, `report` and `export`:
+Options shared by `html`, `report` and `export` (`diff` takes `-s`, `-x` and `--ignore` too):
 
 | Option | Description |
 |---|---|
@@ -121,6 +123,11 @@ dbsight export app.db -f mermaid --no-columns > docs/schema.mmd
 
 # Graphviz
 dbsight export app.db -f dot | dot -Tsvg -o schema.svg
+
+# What did this migration change? (snapshot before, database after)
+dbsight export "$DATABASE_URL" -f schema -o before.json
+alembic upgrade head   # or your migration tool
+dbsight diff before.json "$DATABASE_URL" -v
 ```
 
 ## The interactive graph
@@ -193,6 +200,62 @@ GitHub Actions running your migrations against a throwaway database:
 `--fail-on` accepts `high`, `medium`, `low` or `info`. Use `--ignore` for rules that
 don't apply to your project.
 
+### Reviewing migrations (schema diff)
+
+`dbsight report --fail-on` judges the whole schema, so an old database with known
+problems fails every build. `dbsight diff` judges only **what the pull request changed**:
+keep a snapshot of the schema in the repository, run the migrations on a throwaway
+database, and compare.
+
+```yaml
+- name: Schema diff
+  env:
+    GH_TOKEN: ${{ github.token }}  # the job needs "permissions: pull-requests: write"
+  run: |
+    pip install "dbsight[postgres]"
+    dbsight diff schema.json "$DATABASE_URL" -f markdown -o dbsight-diff.md --fail-on high \
+      || status=$?
+    gh pr comment ${{ github.event.pull_request.number }} --body-file dbsight-diff.md
+    exit ${status:-0}
+```
+
+Refresh the snapshot together with each migration (`dbsight export "$DATABASE_URL" -f schema -o schema.json`).
+A comment looks like this:
+
+```
+## dbsight: schema diff
+
+`schema.json` → `postgresql:app`
+
+| Tables added | Tables removed | Tables changed | New findings | Resolved findings |
+|---:|---:|---:|---:|---:|
+| 1 | 0 | 1 | 1 | 0 |
+
+### Schema changes
+
+- ➕ table `invoices` added (3 columns, 1 foreign key)
+- ✏️ table `users`
+  - ➕ column `phone` VARCHAR(20)
+
+### New findings (1): 🟠 1 medium
+(each one with its explanation and SQL fix)
+```
+
+How the comparison works:
+
+- **Tables and columns** are matched by name: a renamed column shows up as removed + added (guessing
+  renames would be wrong too often). Types are compared ignoring case and spaces.
+- **Foreign keys and indexes** are matched by what they do (columns, referenced table, uniqueness,
+  `WHERE`, method, `INCLUDE`), so a renamed constraint shows up as a rename, not as a drop plus a create.
+- **Findings** are matched by rule, severity, table and title, ignoring numbers outside identifiers
+  (a hub going from 8 to 9 relationships is not a new finding). `--fail-on` counts only new findings.
+- **Statistics are left out** by default: row counts, usage counters and sizes follow traffic, not
+  migrations, and a freshly migrated CI database is always empty. So `unused-index`, `unread-table` and
+  `empty-table` are not compared, and severities that depend on row counts use their default.
+  `--with-stats` keeps them.
+- `--exclude` filters snapshots too, so both sides are filtered the same way. The diff names each side
+  by file name or `dialect:database`, never by URL, so it's safe to post.
+
 ## Privacy and safety
 
 - dbsight **only reads metadata** from the database catalog (tables, columns, keys,
@@ -222,7 +285,7 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 
 - [x] Use real usage statistics (`pg_stat_user_tables`, `pg_stat_user_indexes`) to find **unused indexes and tables never read**
 - [x] Table size on disk and node size by size
-- [ ] Diff between two snapshots ("what changed in this migration?")
+- [x] Diff between two snapshots ("what changed in this migration?")
 - [ ] Views and materialized views as graph nodes
 - [ ] Config file (`dbsight.toml`) for thresholds and ignored rules
 - [ ] Docker image

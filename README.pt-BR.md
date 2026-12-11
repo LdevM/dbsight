@@ -42,6 +42,7 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 - 🧠 **Relações inferidas**: encontra colunas `<coisa>_id` que apontam para uma tabela `<coisas>` sem FK, e desenha como linha tracejada.
 - 📄 **Um único arquivo HTML autocontido**: funciona offline, sem servidor, fácil de anexar num ticket ou PR.
 - 🤖 **Pronto para CI**: `dbsight report --fail-on high` quebra o build quando alguém cria uma tabela sem chave primária.
+- 🔀 **Diff de schema**: `dbsight diff` mostra o que uma migration adicionou, removeu ou alterou, e quais achados ela trouxe ou resolveu, em texto, comentário de PR em Markdown ou JSON.
 - 🔁 **Exportações**: Mermaid (renderiza no GitHub), Graphviz DOT, JSON, Markdown.
 - 🔒 **Somente leitura**: lê apenas os metadados do catálogo. Seus dados nunca são lidos (exceto a contagem de linhas opcional no SQLite) e nunca saem da sua máquina.
 - 🗄️ **Qualquer banco suportado pelo SQLAlchemy**: testado no CI com PostgreSQL, MySQL e SQLite; SQL Server, Oracle, MariaDB e outros devem funcionar pelos seus dialetos do SQLAlchemy (relatos são bem-vindos!).
@@ -93,9 +94,10 @@ dbsight html --open
 | `dbsight html [URL]` | Gera o grafo interativo (`dbsight.html` por padrão). `--open` abre no navegador. |
 | `dbsight report [URL]` | Mostra os achados. `-v` explica cada um e mostra o SQL da correção. `-f markdown\|json` para outros formatos. `--fail-on SEVERIDADE` sai com código 1 se houver achado dessa severidade ou pior. |
 | `dbsight export [URL]` | `-f mermaid` (diagrama ER), `dot` (Graphviz), `json` (relatório completo) ou `schema` (snapshot para analisar depois, sem conexão). |
+| `dbsight diff ANTES [DEPOIS]` | Compara dois schemas (snapshot, URL ou arquivo SQLite, em qualquer combinação; `DEPOIS` usa `$DATABASE_URL` por padrão): tabelas, colunas, chaves primárias, foreign keys e índices adicionados, removidos ou alterados, mais os achados que a mudança trouxe ou resolveu. `-f markdown\|json`, `-v` e `--fail-on SEVERIDADE` (só achados *novos* contam). Veja [Revisando migrations](#revisando-migrations-diff-de-schema). |
 | `dbsight demo` | Cria um banco de exemplo com problemas plantados e abre o grafo dele. |
 
-Opções comuns a `html`, `report` e `export`:
+Opções comuns a `html`, `report` e `export` (`diff` também aceita `-s`, `-x` e `--ignore`):
 
 | Opção | Descrição |
 |---|---|
@@ -122,6 +124,11 @@ dbsight export app.db -f mermaid --no-columns > docs/schema.mmd
 
 # Graphviz
 dbsight export app.db -f dot | dot -Tsvg -o schema.svg
+
+# O que esta migration mudou? (snapshot antes, banco depois)
+dbsight export "$DATABASE_URL" -f schema -o antes.json
+alembic upgrade head   # ou a sua ferramenta de migrations
+dbsight diff antes.json "$DATABASE_URL" -v
 ```
 
 ## O grafo interativo
@@ -194,6 +201,64 @@ GitHub Actions rodando suas migrations num banco descartável:
 `--fail-on` aceita `high`, `medium`, `low` ou `info`. Use `--ignore` para regras
 que não fazem sentido no seu projeto.
 
+### Revisando migrations (diff de schema)
+
+`dbsight report --fail-on` julga o schema inteiro, então um banco antigo com problemas
+conhecidos quebra todo build. `dbsight diff` julga só **o que o pull request mudou**:
+mantenha um snapshot do schema no repositório, rode as migrations num banco descartável
+e compare.
+
+```yaml
+- name: Diff do schema
+  env:
+    GH_TOKEN: ${{ github.token }}  # o job precisa de "permissions: pull-requests: write"
+  run: |
+    pip install "dbsight[postgres]"
+    dbsight diff schema.json "$DATABASE_URL" -f markdown -o dbsight-diff.md --fail-on high \
+      || status=$?
+    gh pr comment ${{ github.event.pull_request.number }} --body-file dbsight-diff.md
+    exit ${status:-0}
+```
+
+Atualize o snapshot junto com cada migration (`dbsight export "$DATABASE_URL" -f schema -o schema.json`).
+Um comentário fica assim:
+
+```
+## dbsight: schema diff
+
+`schema.json` → `postgresql:app`
+
+| Tables added | Tables removed | Tables changed | New findings | Resolved findings |
+|---:|---:|---:|---:|---:|
+| 1 | 0 | 1 | 1 | 0 |
+
+### Schema changes
+
+- ➕ table `invoices` added (3 columns, 1 foreign key)
+- ✏️ table `users`
+  - ➕ column `phone` VARCHAR(20)
+
+### New findings (1): 🟠 1 medium
+(cada um com a explicação e o SQL de correção)
+```
+
+Como a comparação funciona:
+
+- **Tabelas e colunas** são casadas pelo nome: uma coluna renomeada aparece como removida + adicionada
+  (adivinhar renomeações erraria demais). Tipos são comparados ignorando maiúsculas e espaços.
+- **Foreign keys e índices** são casados pelo que fazem (colunas, tabela referenciada, unicidade,
+  `WHERE`, método, `INCLUDE`), então uma constraint renomeada aparece como renomeação, não como remoção
+  mais criação.
+- **Achados** são casados por regra, severidade, tabela e título, ignorando números fora de
+  identificadores (um hub que passa de 8 para 9 relações não é um achado novo). `--fail-on` só conta
+  achados novos.
+- **Estatísticas ficam de fora** por padrão: contagem de linhas, contadores de uso e tamanhos seguem o
+  tráfego, não as migrations, e um banco de CI recém-migrado está sempre vazio. Por isso `unused-index`,
+  `unread-table` e `empty-table` não são comparados, e severidades que dependem da contagem de linhas usam
+  o valor padrão. `--with-stats` mantém tudo isso.
+- `--exclude` filtra os snapshots também, então os dois lados são filtrados igual. O diff identifica cada
+  lado pelo nome do arquivo ou por `dialeto:banco`, nunca pela URL, então é seguro publicar.
+
 ## Privacidade e segurança
 
 - O dbsight **lê apenas metadados** do catálogo do banco (tabelas, colunas, chaves,
@@ -223,7 +288,7 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
 
 - [x] Usar estatísticas reais de uso (`pg_stat_user_tables`, `pg_stat_user_indexes`) para achar **índices não usados e tabelas nunca lidas**
 - [x] Tamanho das tabelas em disco e tamanho do nó pelo tamanho
-- [ ] Diff entre dois snapshots ("o que mudou nesta migration?")
+- [x] Diff entre dois snapshots ("o que mudou nesta migration?")
 - [ ] Views e materialized views como nós do grafo
 - [ ] Arquivo de configuração (`dbsight.toml`) para limites e regras ignoradas
 - [ ] Imagem Docker
