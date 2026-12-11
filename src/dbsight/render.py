@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from . import REPO_URL, __version__
 from .analysis import SEVERITIES, Finding, Report
+from .diff import VIEW_OBJECTS, _ws, definition_diff
 
 if TYPE_CHECKING:
     from .diff import Change, SchemaDiff
@@ -30,12 +31,21 @@ def _static(name: str) -> str:
 
 
 def html_payload(report: Report) -> dict:
+    orphans = set(report.orphans)
     tables = []
     for t in report.schema.tables:
         d = asdict(t)
         d["id"] = t.id
+        d["kind"] = "table"
         d["degree"] = report.degree.get(t.id, 0)
+        d["orphan"] = t.id in orphans
         tables.append(d)
+    views = []
+    for v in report.schema.views:
+        d = asdict(v)
+        d["id"] = v.id
+        d["kind"] = v.kind
+        views.append(d)
     return {
         "meta": {
             "database": report.schema.database,
@@ -47,6 +57,7 @@ def html_payload(report: Report) -> dict:
         },
         "summary": report.summary(),
         "tables": tables,
+        "views": views,
         "edges": [asdict(e) for e in report.edges],
         "findings": [asdict(f) for f in report.findings],
     }
@@ -84,8 +95,18 @@ def _mermaid_type(t: str) -> str:
 
 
 def to_mermaid(report: Report, include_inferred: bool = True, columns: bool = True) -> str:
-    """Mermaid ``erDiagram``; renders natively in GitHub Markdown."""
+    """Mermaid ``erDiagram``; renders natively in GitHub Markdown. ER diagrams have no
+    notion of views: they are entities whose links are dotted and labeled "view reads"."""
     lines = ["erDiagram"]
+    for v in report.schema.views:
+        vid = _mermaid_id(v.id)
+        lines.append(f"    %% {v.kind}")
+        if not columns:
+            lines.append(f"    {vid}")
+            continue
+        lines.append(f"    {vid} {{")
+        lines += [f"        {_mermaid_type(c.type)} {_mermaid_id(c.name)}" for c in v.columns]
+        lines.append("    }")
     for t in report.schema.tables:
         tid = _mermaid_id(t.id)
         if not columns:
@@ -99,6 +120,10 @@ def to_mermaid(report: Report, include_inferred: bool = True, columns: bool = Tr
         lines.append("    }")
     for e in report.edges:
         if e.kind == "inferred" and not include_inferred:
+            continue
+        if e.kind == "view":
+            label = "materialized view reads" if report.schema.view(e.source).materialized else "view reads"
+            lines.append(f'    {_mermaid_id(e.target)} ||..o{{ {_mermaid_id(e.source)} : "{label}"')
             continue
         src_t = report.schema.table(e.source)
         nullable = any(src_t.column(c) and src_t.column(c).nullable for c in e.columns) if src_t else True
@@ -126,7 +151,13 @@ def to_dot(report: Report, include_inferred: bool = True) -> str:
         if report.degree.get(t.id, 0) == 0:
             attrs = ' [fillcolor="#f85149", color="#ffa198"]'
         lines.append(f"  {q(t.id)}{attrs};")
+    for v in report.schema.views:
+        style = "filled,bold" if v.materialized else "filled"
+        lines.append(f'  {q(v.id)} [shape=hexagon, style="{style}", fillcolor="#8957e5", color="#d2a8ff"];')
     for e in report.edges:
+        if e.kind == "view":
+            lines.append(f'  {q(e.source)} -> {q(e.target)} [style=dotted, color="#a371f7"];')
+            continue
         if e.kind == "inferred":
             if not include_inferred:
                 continue
@@ -160,6 +191,9 @@ def to_markdown(report: Report) -> str:
         f"| {s['findings']['high']} | {s['findings']['medium']} | {s['findings']['low']} | {s['findings']['info']} |",
         "",
     ]
+    if "views" in s:
+        out[-1:] = [f"Views: {_views_count(s).removeprefix(' · ')} "
+                    f"({s['view_dependencies']} dependencies on tables and views).", ""]
     for sev in SEVERITIES:
         fs = [f for f in report.findings if f.severity == sev]
         if not fs:
@@ -172,6 +206,17 @@ def to_markdown(report: Report) -> str:
     if not report.findings:
         out.append("No issues found. ✨")
     return "\n".join(out) + "\n"
+
+
+def _views_count(s: dict) -> str:
+    """" · 3 views · 1 materialized view", or nothing when the schema has no views."""
+    if "views" not in s:
+        return ""
+    parts = [f"{s['views']} {'view' if s['views'] == 1 else 'views'}"]
+    if s["materialized_views"]:
+        parts.append(f"{s['materialized_views']} materialized "
+                     f"{'view' if s['materialized_views'] == 1 else 'views'}")
+    return " · " + " · ".join(parts)
 
 
 class _Style:
@@ -194,7 +239,7 @@ def to_text(report: Report, color: bool = False, verbose: bool = False) -> str:
         st(f"dbsight · {report.schema.database or 'schema'} ({report.schema.dialect})", "1"),
         "",
         f"  {s['tables']} tables · {s['columns']} columns · {s['relations']} relations"
-        f" · {s['inferred_relations']} inferred · {s['clusters']} clusters",
+        f" · {s['inferred_relations']} inferred · {s['clusters']} clusters" + _views_count(s),
         "  " + st(f"{s['orphans']} orphan tables", "31" if s["orphans"] else "32")
         + (": " + ", ".join(report.orphans[:12]) + (" …" if len(report.orphans) > 12 else "") if s["orphans"] else ""),
         "",
@@ -229,8 +274,13 @@ _MD_MARK = {"added": "➕", "removed": "➖", "changed": "✏️"}
 def _by_table(changes: list[Change]) -> dict[str, list[Change]]:
     grouped: dict[str, list[Change]] = defaultdict(list)
     for c in changes:
-        grouped[c.table].append(c)
+        if c.object not in VIEW_OBJECTS:
+            grouped[c.table].append(c)
     return grouped
+
+
+def _view_changes(changes: list[Change]) -> list[Change]:
+    return [c for c in changes if c.object in VIEW_OBJECTS]
 
 
 def _change_line(c: Change) -> str:
@@ -242,9 +292,13 @@ def _change_line(c: Change) -> str:
 def _diff_counts(d: SchemaDiff) -> str:
     s = d.summary()
     tables = s["tables_added"] + s["tables_removed"] + s["tables_changed"]
-    return (f"{tables} {'table' if tables == 1 else 'tables'}: {s['tables_added']} added · "
-            f"{s['tables_removed']} removed · {s['tables_changed']} changed "
-            f"({s['changes']} {'change' if s['changes'] == 1 else 'changes'})")
+    out = (f"{tables} {'table' if tables == 1 else 'tables'}: {s['tables_added']} added · "
+           f"{s['tables_removed']} removed · {s['tables_changed']} changed")
+    views = s["views_added"] + s["views_removed"] + s["views_changed"]
+    if views:
+        out += (f"; {views} {'view' if views == 1 else 'views'}: {s['views_added']} added · "
+                f"{s['views_removed']} removed · {s['views_changed']} changed")
+    return out + f" ({s['changes']} {'change' if s['changes'] == 1 else 'changes'})"
 
 
 def to_diff_text(d: SchemaDiff, color: bool = False, verbose: bool = False) -> str:
@@ -266,6 +320,12 @@ def to_diff_text(d: SchemaDiff, color: bool = False, verbose: bool = False) -> s
             lines.append(f"  {st('~', _MARK_COLOR['changed'])} table {st(tid, '1')}")
             for c in cs:
                 lines.append(f"      {st(_MARK[c.kind], _MARK_COLOR[c.kind])} {tick(_change_line(c))}")
+        for c in _view_changes(d.changes):
+            lines.append(f"  {st(_MARK[c.kind], _MARK_COLOR[c.kind])} {c.object} {st(c.table, '1')} ({c.detail})")
+            if verbose and c.kind == "changed":
+                for line in definition_diff(c.before, c.after):
+                    code = "32" if line.startswith("+") else "31" if line.startswith("-") else "2"
+                    lines.append(f"      {st(line, code)}")
     lines.append("")
 
     def findings(title: str, fs: list[Finding], show_fix: bool) -> None:
@@ -304,6 +364,9 @@ def to_diff_markdown(d: SchemaDiff) -> str:
         f"| {s['new_findings']} | {s['resolved_findings']} |",
         "",
     ]
+    if s["views_added"] + s["views_removed"] + s["views_changed"]:
+        out[-1:] = [f"Views: {s['views_added']} added · {s['views_removed']} removed · "
+                    f"{s['views_changed']} changed.", ""]
     out += [f"> note: {n}" for n in d.notes] + ([""] if d.notes else [])
 
     out += ["### Schema changes", ""]
@@ -317,6 +380,10 @@ def to_diff_markdown(d: SchemaDiff) -> str:
             continue
         out.append(f"- {_MD_MARK['changed']} table `{tid}`")
         out += [f"  - {_MD_MARK[c.kind]} {_change_line(c)}" for c in cs]
+    for c in _view_changes(d.changes):
+        out.append(f"- {_MD_MARK[c.kind]} {c.object} `{c.table}` {c.kind} ({c.detail})")
+        if c.kind == "changed" and _ws(c.before) != _ws(c.after):
+            out += ["", "  ```diff", *(f"  {line}" for line in definition_diff(c.before, c.after)), "  ```"]
     if d.changes:
         out.append("")
 

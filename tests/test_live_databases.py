@@ -24,6 +24,7 @@ from dbsight.introspect import introspect
 
 FIXTURE = Path(__file__).parent / "fixtures" / "portable.sql"
 TABLES = ["invoices", "order_items", "orders", "wishlists", "audit_log", "products", "users"]
+VIEWS = ["v_recent_orders", "v_order_users", "v_audit", "v_users"]
 
 TARGETS = {
     "postgresql": os.environ.get("DBSIGHT_TEST_POSTGRES_URL"),
@@ -38,8 +39,10 @@ def _load_fixture(url: str) -> None:
     statements = FIXTURE.read_text().split(";")
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql":
+            # CASCADE drops the views (and materialized views) that read them, too
             conn.execute(text("DROP TABLE IF EXISTS " + ", ".join(TABLES + ["departments", "employees"]) + " CASCADE"))
         else:
+            conn.execute(text("DROP VIEW IF EXISTS " + ", ".join(VIEWS)))
             conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
             for t in TABLES + ["departments", "employees"]:
                 conn.execute(text(f"DROP TABLE IF EXISTS {t}"))
@@ -147,3 +150,101 @@ def test_live_diff(dialect):
     else:  # MySQL indexes every foreign key by itself
         assert ("added", "index", "wishlists", "fk_wishlists_user") in got
         assert not [f for f in d.new_findings if f.rule == "fk-without-index"]
+
+
+# Views on top of the fixture. v_audit reads audit_log, which has no foreign keys:
+# it must stop being an orphan. v_recent_orders reads another view.
+VIEW_DDL = [
+    "CREATE VIEW v_order_users AS SELECT o.id, o.user_id, u.email FROM orders o JOIN users u ON u.id = o.user_id",
+    "CREATE VIEW v_recent_orders AS SELECT id, email FROM v_order_users WHERE id > 10",
+    "CREATE VIEW v_audit AS SELECT action, COUNT(*) AS n FROM audit_log GROUP BY action",
+]
+VIEW_DDL_BY_DIALECT = {
+    "postgresql": [
+        "CREATE MATERIALIZED VIEW mv_products AS SELECT p.id, p.name FROM products p",
+        "CREATE UNIQUE INDEX ix_mv_products_id ON mv_products (id)",
+        "COMMENT ON VIEW v_audit IS 'actions per type'",
+        "CREATE SCHEMA IF NOT EXISTS reporting",
+        "CREATE VIEW reporting.v_emails AS SELECT email FROM users",
+        "ANALYZE mv_products",
+    ],
+    "mysql": [],
+}
+
+
+def _run(url: str, statements: list[str]) -> None:
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        for stmt in statements:
+            conn.execute(text(stmt))
+    engine.dispose()
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_views(dialect):
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    _load_fixture(url)
+    _run(url, VIEW_DDL + VIEW_DDL_BY_DIALECT[dialect])
+
+    schema = introspect(url)
+    assert schema.views_included and schema.notes == []
+    views = {v.id: v for v in schema.views}
+    deps = {vid: v.depends_on for vid, v in views.items()}
+    expected = {"v_order_users": ["orders", "users"], "v_recent_orders": ["v_order_users"],
+                "v_audit": ["audit_log"]}
+    if dialect == "postgresql":
+        expected["mv_products"] = ["products"]
+    assert deps == expected
+    assert [c.name for c in views["v_order_users"].columns] == ["id", "user_id", "email"]
+    assert all(v.definition and "select" in v.definition.lower() for v in views.values())
+    # MySQL qualifies names with the database; dbsight drops it so diffs work across databases
+    assert not any(f"`{schema.database}`." in v.definition for v in views.values())
+    # views are not tables: no table rule may report them
+    report = analyze(schema)
+    assert not [f for f in report.findings if f.table in views]
+    # audit_log is read by a view: not an orphan any more (it still has no primary key)
+    rules = {(f.rule, f.table) for f in report.findings}
+    assert ("orphan-table", "audit_log") not in rules and ("no-primary-key", "audit_log") in rules
+    assert "audit_log" not in report.orphans
+
+    if dialect == "postgresql":
+        mv = views["mv_products"]
+        assert mv.materialized and not views["v_audit"].materialized
+        assert views["v_audit"].comment == "actions per type"
+        [ix] = mv.indexes
+        assert ix.name == "ix_mv_products_id" and ix.unique and isinstance(ix.scans, int)
+        assert mv.row_count == 0 and isinstance(mv.reads, int)
+        assert 0 < ix.size_bytes <= mv.index_bytes <= mv.total_bytes
+        # a view in another schema: linked when both schemas are read, external otherwise
+        both = introspect(url, schemas=["public", "reporting"])
+        assert both.view("reporting.v_emails").depends_on == ["users"]
+        assert ("reporting.v_emails", "users") in {(e.source, e.target) for e in analyze(both).edges}
+        alone = introspect(url, schemas=["reporting"])
+        assert [v.id for v in alone.views] == ["reporting.v_emails"]
+        assert not [e for e in analyze(alone).edges if e.kind == "view"]
+    else:
+        assert not any(v.materialized for v in views.values())
+
+    # --no-views
+    assert introspect(url, views=False).views == []
+
+    # diff: one view changed, one dropped, one added
+    before = schema
+    _run(url, [
+        "DROP VIEW v_audit",
+        "CREATE VIEW v_users AS SELECT id FROM users",
+        "CREATE OR REPLACE VIEW v_recent_orders AS SELECT id, email FROM v_order_users WHERE id > 20",
+    ])
+    d = diff(before, introspect(url))
+    got = {(c.kind, c.object, c.table, c.detail) for c in d.changes}
+    assert got == {
+        ("removed", "view", "v_audit", "2 columns, reads audit_log"),
+        ("added", "view", "v_users", "1 column, reads users"),
+        ("changed", "view", "v_recent_orders", "definition changed"),
+    }
+    # with v_audit gone, audit_log is an orphan again
+    assert ("orphan-table", "audit_log") in {(f.rule, f.table) for f in d.new_findings}

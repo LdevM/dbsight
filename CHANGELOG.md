@@ -28,6 +28,21 @@ All notable changes to this project are documented here. The format follows
   or changed, plus the findings the change introduced or resolved. Text, Markdown (for PR comments) and
   JSON output; `--fail-on SEVERITY` counts only new findings. Foreign keys and indexes are matched by
   definition, so renames show up as renames. Statistics-based rules are left out unless `--with-stats`.
+- Views and materialized views (`Schema.views`, `View`) as graph nodes: purple hexagons (double border
+  for materialized views) with dotted arrows to the tables and views they read directly. Dependencies come
+  from `pg_depend` on PostgreSQL and `information_schema.VIEW_TABLE_USAGE` on MySQL 8.0.13+; on SQLite each
+  view is compiled in an in-memory copy of the schema to see what it reads. The details show the SQL
+  definition, what the view reads and which views read it (tables list their views too); materialized
+  views also show indexes, rows, size on disk and reads. New "Views" filter in the HTML.
+- `--no-views` option to leave views out. `--exclude` globs apply to views too.
+- Views in snapshots (`views`, `views_included`; older snapshots still load), in the Mermaid and DOT exports
+  and in `dbsight diff` (view added, removed, definition or kind changed; `-v` shows the definition diff).
+- `unread-materialized-view` rule (PostgreSQL, info): materialized views never read since the statistics
+  were last reset, with the same 7-day minimum. Skipped when another view reads them.
+
+### Changed
+
+- A table that a view reads is no longer reported by `orphan-table` nor counted as an orphan.
 
 ## [0.1.0] - 2026-12-10
 
