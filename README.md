@@ -217,6 +217,13 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 - [ ] Views and materialized views as graph nodes
 - [ ] Config file (`dbsight.toml`) for thresholds and ignored rules
 - [ ] Docker image
+- [ ] **Supabase**: connect with the project's connection string (direct or pooler), handle its built-in
+  schemas (`auth`, `storage`, `realtime`...) and show Row Level Security policies in table details
+- [ ] **Functions, procedures and triggers**: list them, link them to the tables they touch and show
+  call counts and time (`pg_stat_user_functions`)
+- [ ] **Supabase Edge Functions**: inventory and invocation/error stats through the Supabase Management API
+- [ ] **Security checks**: tables exposed without Row Level Security, `SECURITY DEFINER` functions without a
+  fixed `search_path`, broad grants to `PUBLIC`/`anon`, columns that look like plaintext secrets
 
 ## AI usage
 

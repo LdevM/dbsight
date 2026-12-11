@@ -219,6 +219,13 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
 - [ ] Views e materialized views como nós do grafo
 - [ ] Arquivo de configuração (`dbsight.toml`) para limites e regras ignoradas
 - [ ] Imagem Docker
+- [ ] **Supabase**: conectar com a connection string do projeto (direta ou pooler), tratar os schemas
+  internos (`auth`, `storage`, `realtime`...) e mostrar as políticas de Row Level Security nos detalhes da tabela
+- [ ] **Functions, procedures e triggers**: listar, ligar às tabelas que elas usam e mostrar número de
+  chamadas e tempo (`pg_stat_user_functions`)
+- [ ] **Supabase Edge Functions**: inventário e estatísticas de invocações/erros pela Management API do Supabase
+- [ ] **Análises de segurança**: tabelas expostas sem Row Level Security, funções `SECURITY DEFINER` sem
+  `search_path` fixo, permissões amplas para `PUBLIC`/`anon`, colunas que parecem segredos em texto puro
 
 ## Uso de IA
 
