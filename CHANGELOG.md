@@ -15,6 +15,14 @@ All notable changes to this project are documented here. The format follows
 - Both rules stay quiet while the statistics are less than 7 days old.
 - Snapshots record index scans (`Index.scans`), table reads (`Table.reads`) and the statistics age
   (`Schema.stats_days`); the table details in the HTML show reads, rows written and scans per index.
+- Sizes on disk for tables and indexes (`Table.total_bytes`, `Table.index_bytes`, `Index.size_bytes`):
+  `pg_total_relation_size` / `pg_indexes_size` / `pg_relation_size` on PostgreSQL (partitioned tables add up
+  their partitions), `information_schema.TABLES` and `mysql.innodb_index_stats` on MySQL, `dbstat` on SQLite.
+  Shown in the table details, the table list (new "size" sort) and the findings of `unused-index`,
+  `redundant-index` ("dropping it frees ~X") and `unread-table`.
+- HTML: "Size" selector to size the graph nodes by connections (default), disk size or rows (log scale).
+- When something can't be collected (no `SELECT` on `mysql.innodb_index_stats`, SQLite without `dbstat`),
+  dbsight prints a `note:` explaining why (`Schema.notes`, also shown at the bottom of the HTML sidebar).
 
 ## [0.1.0] - 2026-12-10
 

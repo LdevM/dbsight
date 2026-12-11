@@ -38,6 +38,7 @@ def html_payload(report: Report) -> dict:
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             "version": __version__,
             "repo": REPO_URL,
+            "notes": report.schema.notes,
         },
         "summary": report.summary(),
         "tables": tables,
