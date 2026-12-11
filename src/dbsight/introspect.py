@@ -348,7 +348,8 @@ def _sqlite_view_dependencies(conn, schema: Schema, text) -> dict[str, set[str]]
             read: set[str] = set()
 
             def authorizer(action, arg1, arg2, db, source, read=read):
-                if action == sqlite3.SQLITE_READ and arg1 and db == "main":
+                # The copy has only "main"; some SQLite versions (e.g. 3.46) pass None inside a view.
+                if action == sqlite3.SQLITE_READ and arg1 and db in (None, "main"):
                     read.add(arg1.lower())
                 return sqlite3.SQLITE_OK
 
