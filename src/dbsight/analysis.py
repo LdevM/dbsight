@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 
-from .model import Schema, Table
+from .model import Index, Schema, Table
 
 SEVERITIES = ("high", "medium", "low", "info")
 
@@ -385,12 +385,14 @@ def _only_excludes_nulls(where: str, cols: list[str]) -> bool:
     return bool(terms) and all(term in wanted for term in terms)
 
 
-def _covered(cols: list[str], t: Table) -> bool:
+def _covered(cols: list[str], t: Table, without: Index | None = None) -> bool:
     """True when ``cols`` are the leading columns of the PK or of a b-tree index over
-    every non-null row. Other partial indexes skip rows, so they don't count."""
+    every non-null row. Other partial indexes skip rows, so they don't count.
+    ``without`` leaves one index out of the candidates."""
     candidates = [t.primary_key] + [
         ix.columns for ix in t.indexes
-        if ix.is_plain_btree and (ix.where is None or _only_excludes_nulls(ix.where, cols))
+        if ix is not without and ix.is_plain_btree
+        and (ix.where is None or _only_excludes_nulls(ix.where, cols))
     ]
     n = len(cols)
     return any(len(c) >= n and sorted(c[:n]) == sorted(cols) for c in candidates if c)
@@ -465,45 +467,134 @@ def rule_fk_type_mismatch(ctx: Context) -> Iterable[Finding]:
                 )
 
 
-def rule_redundant_index(ctx: Context) -> Iterable[Finding]:
+def _drop_index_sql(ctx: Context, t: Table, name: str, concurrently: bool = False) -> str:
+    if _is_mysql(ctx.dialect) or ctx.dialect == "mssql":
+        return f"DROP INDEX {ctx.q(name)} ON {ctx.q(t.id)};"
+    how = "CONCURRENTLY " if concurrently and ctx.dialect == "postgresql" else ""
+    return f"DROP INDEX {how}{ctx.q(name if not t.schema else t.schema + '.' + name)};"
+
+
+def _redundant_indexes(t: Table) -> Iterable[tuple[str, list[str], str, list[str], str]]:
     """An index is redundant when another b-tree index on the same rows has the same
     columns or starts with them. Partial indexes are only compared with indexes that
     have the exact same predicate, and indexes with INCLUDE columns or a different
-    access method (GIN, GiST...) are never flagged: they serve other queries."""
-    for t in ctx.schema.tables:
-        idx = [(ix.name or "?", ix.columns, ix.unique, ix.where) for ix in t.indexes
-               if ix.is_plain_btree and not ix.include]
-        if t.primary_key:
-            idx.append(("PRIMARY KEY", t.primary_key, True, None))
-        reported: set[int] = set()
-        for i, (name_a, cols_a, uniq_a, where_a) in enumerate(idx):
-            if name_a == "PRIMARY KEY":
+    access method (GIN, GiST...) are never flagged: they serve other queries.
+
+    Yields ``(name, columns, other_name, other_columns, reason)``."""
+    idx = [(ix.name or "?", ix.columns, ix.unique, ix.where) for ix in t.indexes
+           if ix.is_plain_btree and not ix.include]
+    if t.primary_key:
+        idx.append(("PRIMARY KEY", t.primary_key, True, None))
+    reported: set[int] = set()
+    for i, (name_a, cols_a, uniq_a, where_a) in enumerate(idx):
+        if name_a == "PRIMARY KEY":
+            continue
+        for j, (name_b, cols_b, uniq_b, where_b) in enumerate(idx):
+            if i == j or j in reported:  # never justify a drop with an index we drop too
                 continue
-            for j, (name_b, cols_b, uniq_b, where_b) in enumerate(idx):
-                if i == j or j in reported:  # never justify a drop with an index we drop too
-                    continue
-                if where_a != where_b:
-                    continue
-                same = cols_a == cols_b
-                prefix = len(cols_a) < len(cols_b) and cols_b[: len(cols_a)] == cols_a
-                # For exact duplicates keep the unique one / the primary key / the first one.
-                keep_b = uniq_b and not uniq_a or name_b == "PRIMARY KEY" or (uniq_a == uniq_b and j < i)
-                # A unique index enforces something a longer index doesn't: keep it.
-                if (same and keep_b) or (prefix and not uniq_a):
-                    reason = "duplicates" if same else "is a left prefix of"
-                    yield Finding(
-                        "redundant-index", "low", t.id,
-                        f"Index `{name_a}` on `{t.id}` is redundant",
-                        f"`{name_a}` ({', '.join(cols_a)}) {reason} `{name_b}` "
-                        f"({', '.join(cols_b)}). The other index already serves the same "
-                        "lookups; this one only costs disk space and slows down writes.",
-                        (f"DROP INDEX {ctx.q(name_a)} ON {ctx.q(t.id)};"
-                         if _is_mysql(ctx.dialect) or ctx.dialect == "mssql" else
-                         f"DROP INDEX {ctx.q(name_a if not t.schema else t.schema + '.' + name_a)};"),
-                        [t.id],
-                    )
-                    reported.add(i)
-                    break
+            if where_a != where_b:
+                continue
+            same = cols_a == cols_b
+            prefix = len(cols_a) < len(cols_b) and cols_b[: len(cols_a)] == cols_a
+            # For exact duplicates keep the unique one / the primary key / the first one.
+            keep_b = uniq_b and not uniq_a or name_b == "PRIMARY KEY" or (uniq_a == uniq_b and j < i)
+            # A unique index enforces something a longer index doesn't: keep it.
+            if (same and keep_b) or (prefix and not uniq_a):
+                yield name_a, cols_a, name_b, cols_b, "duplicates" if same else "is a left prefix of"
+                reported.add(i)
+                break
+
+
+def rule_redundant_index(ctx: Context) -> Iterable[Finding]:
+    for t in ctx.schema.tables:
+        for name_a, cols_a, name_b, cols_b, reason in _redundant_indexes(t):
+            yield Finding(
+                "redundant-index", "low", t.id,
+                f"Index `{name_a}` on `{t.id}` is redundant",
+                f"`{name_a}` ({', '.join(cols_a)}) {reason} `{name_b}` "
+                f"({', '.join(cols_b)}). The other index already serves the same "
+                "lookups; this one only costs disk space and slows down writes.",
+                _drop_index_sql(ctx, t, name_a),
+                [t.id],
+            )
+
+
+# Usage counters younger than this many days say too little to call anything unused.
+MIN_STATS_DAYS = 7
+
+
+def _stats_window(ctx: Context) -> str | None:
+    """How long the usage counters cover, for messages; None when too short to judge."""
+    days = ctx.schema.stats_days
+    if days is None:
+        return "since statistics were last reset"
+    if days < MIN_STATS_DAYS:
+        return None
+    return f"in the {days:,.0f} days since statistics were last reset"
+
+
+def rule_unused_index(ctx: Context) -> Iterable[Finding]:
+    """Indexes the database never scanned (PostgreSQL ``pg_stat_user_indexes``).
+    Indexes that back a constraint carry no scan count, so they never show up here;
+    neither do indexes a foreign key depends on, redundant ones (already reported)
+    and indexes on tables nobody reads (see unread-table)."""
+    window = _stats_window(ctx)
+    if window is None:
+        return
+    for t in ctx.schema.tables:
+        if not t.reads:
+            continue
+        redundant = {name for name, *_ in _redundant_indexes(t)}
+        for ix in t.indexes:
+            if ix.scans != 0 or ix.unique or not ix.name or ix.name in redundant:
+                continue
+            if any(_covered(fk.columns, t) and not _covered(fk.columns, t, without=ix)
+                   for fk in t.foreign_keys):
+                continue  # dropping it would trade this finding for fk-without-index
+            rows = f" on ~{t.row_count:,} rows" if t.row_count else ""
+            yield Finding(
+                "unused-index", "low", t.id,
+                f"Index `{ix.name}` on `{t.id}` was never used",
+                f"The database recorded no scans of `{ix.name}` ({', '.join(ix.columns)}) "
+                f"{window}, while `{t.id}` was read {t.reads:,} times. Every write still "
+                f"has to maintain it{rows}. Before dropping it, check read replicas (their "
+                "usage isn't counted here) and rare jobs such as month-end reports.",
+                "-- after checking replicas and rare jobs:\n"
+                + _drop_index_sql(ctx, t, ix.name, concurrently=True),
+                [t.id],
+            )
+
+
+def rule_unread_table(ctx: Context) -> Iterable[Finding]:
+    """Tables with data or writes that nothing read (PostgreSQL ``pg_stat_user_tables``).
+    Empty tables nobody touches are left to orphan-table and empty-table."""
+    window = _stats_window(ctx)
+    if window is None:
+        return
+    for t in ctx.schema.tables:
+        if t.reads != 0 or t.activity is None:
+            continue
+        writes = t.activity - t.reads
+        if writes > 0:
+            yield Finding(
+                "unread-table", "info", t.id,
+                f"`{t.id}` is written but never read",
+                f"The database recorded {writes:,} rows written to `{t.id}` but no reads "
+                f"{window}. That's expected for audit logs, outboxes and archives; "
+                "otherwise something keeps producing data that no feature uses anymore.",
+                None,
+                [t.id],
+            )
+        elif t.row_count:
+            yield Finding(
+                "unread-table", "low", t.id,
+                f"`{t.id}` holds data but was never read or written",
+                f"`{t.id}` has ~{t.row_count:,} rows and the database recorded no reads "
+                f"or writes on it {window}. It may be left over from an old feature: "
+                "search the code for it, then archive and drop it.",
+                None,
+                [t.id],
+            )
 
 
 def rule_circular_dependency(ctx: Context) -> Iterable[Finding]:
@@ -584,6 +675,8 @@ RULES: list[Rule] = [
     rule_inferred_relation,
     rule_fk_type_mismatch,
     rule_redundant_index,
+    rule_unused_index,
+    rule_unread_table,
     rule_circular_dependency,
     rule_isolated_cluster,
     rule_hub_table,

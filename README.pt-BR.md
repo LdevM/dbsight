@@ -37,7 +37,7 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 ## Funcionalidades
 
 - 🕸️ **Grafo interativo**: zoom, busca, filtros e vários layouts. Clique numa tabela para ver colunas, índices, relações e problemas.
-- 🔍 **11 regras de análise** focadas em performance e integridade ([lista completa](#o-que-o-dbsight-verifica)).
+- 🔍 **13 regras de análise** focadas em performance e integridade ([lista completa](#o-que-o-dbsight-verifica)).
 - 🧠 **Relações inferidas**: encontra colunas `<coisa>_id` que apontam para uma tabela `<coisas>` sem FK, e desenha como linha tracejada.
 - 📄 **Um único arquivo HTML autocontido**: funciona offline, sem servidor, fácil de anexar num ticket ou PR.
 - 🤖 **Pronto para CI**: `dbsight report --fail-on high` quebra o build quando alguém cria uma tabela sem chave primária.
@@ -160,7 +160,9 @@ O que dá para fazer nele:
 | `inferred-relation` | 🟠 média | `user_id` aponta para `users` pelo nome, mas não existe constraint. Registros órfãos se acumulam em silêncio. | `ADD CONSTRAINT ... FOREIGN KEY` |
 | `fk-type-mismatch` | 🟠 média | Os dois lados da relação têm tipos diferentes (`INTEGER` → `BIGINT`, `VARCHAR` → `BIGINT`). Cast implícito, índice não usado, overflow. | `ALTER COLUMN ... TYPE` |
 | `redundant-index` | 🟡 baixa | Índice duplicado ou prefixo à esquerda de outro. Gasta disco e deixa a escrita mais lenta à toa. Índices parciais, de expressão, com `INCLUDE` e não-btree (GIN, GiST...) são comparados com cuidado, para não gerar alarme falso. | `DROP INDEX` |
+| `unused-index` | 🟡 baixa | PostgreSQL: índice que nunca foi usado desde o último reset das estatísticas, numa tabela que é lida. Índices de constraints, o único índice de uma foreign key e os redundantes são ignorados, e nada é reportado enquanto os contadores têm menos de 7 dias. Réplicas de leitura têm contadores próprios: confira-as antes. | `DROP INDEX CONCURRENTLY` |
 | `circular-dependency` | 🟡 baixa | Tabelas que se referenciam em ciclo; insert, delete e restore exigem cuidado. | — |
+| `unread-table` | 🟡 baixa / 🔵 info | PostgreSQL: tabela nunca lida desde o último reset das estatísticas. **Baixa** se tem linhas que ninguém lê nem escreve, **info** se só recebe escritas (o esperado para logs de auditoria e outboxes). Mesmo mínimo de 7 dias. | — |
 | `wide-table` | 🟡 baixa | Mais de 40 colunas. Linhas e páginas de cache mais pesadas. | Separar numa tabela 1:1 |
 | `isolated-cluster` | 🔵 info | Grupo de tabelas ligadas entre si mas não ao modelo principal. | — |
 | `hub-table` | 🔵 info | Tabela com 8+ relações. A performance e os locks dela afetam tudo. | — |
@@ -194,8 +196,8 @@ que não fazem sentido no seu projeto.
 
 - O dbsight **lê apenas metadados** do catálogo do banco (tabelas, colunas, chaves,
   índices). Ele não lê as suas linhas. A contagem de linhas vem das estatísticas do
-  catálogo no PostgreSQL e no MySQL (mais os contadores de leitura/escrita de `pg_stat_user_tables`
-  no PostgreSQL); no SQLite ele roda `COUNT(*)`. Use `--no-stats` para pular.
+  catálogo no PostgreSQL e no MySQL (mais os contadores de uso de `pg_stat_user_tables` e
+  `pg_stat_user_indexes` no PostgreSQL); no SQLite ele roda `COUNT(*)`. Use `--no-stats` para pular.
 - Ele nunca escreve no banco. Mesmo assim, a boa prática é usar um **usuário somente leitura**.
 - O HTML contém o seu **schema** (nomes, tipos, comentários), mas nenhum dado.
   Trate como qualquer documento interno.
@@ -213,7 +215,7 @@ que não fazem sentido no seu projeto.
 
 Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md):
 
-- [ ] Usar estatísticas reais de uso (`pg_stat_user_tables`, `pg_stat_user_indexes`) para achar **índices não usados e tabelas nunca lidas**
+- [x] Usar estatísticas reais de uso (`pg_stat_user_tables`, `pg_stat_user_indexes`) para achar **índices não usados e tabelas nunca lidas**
 - [ ] Tamanho das tabelas em disco e tamanho do nó pelo tamanho
 - [ ] Diff entre dois snapshots ("o que mudou nesta migration?")
 - [ ] Views e materialized views como nós do grafo

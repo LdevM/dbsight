@@ -4,7 +4,8 @@
 CREATE TABLE users (
     id INTEGER NOT NULL,
     email VARCHAR(255) NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    CONSTRAINT uq_users_email UNIQUE (email)
 );
 CREATE TABLE products (
     id INTEGER NOT NULL,
@@ -25,6 +26,7 @@ CREATE TABLE order_items (
     CONSTRAINT fk_items_order FOREIGN KEY (order_id) REFERENCES orders (id),
     CONSTRAINT fk_items_product FOREIGN KEY (product_id) REFERENCES products (id)
 );
+CREATE INDEX ix_products_name ON products (name);
 CREATE TABLE wishlists (
     id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,

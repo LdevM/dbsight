@@ -245,3 +245,73 @@ def test_empty_orphan_in_use_is_not_called_dead():
     dead = orphan(0, 0)
     assert dead.severity == "high" and "DROP TABLE" in dead.suggestion and "no reads or writes" in dead.detail
     assert orphan(0, None).severity == "high"  # no activity data (SQLite, MySQL)
+
+
+# ----------------------------------------------------------------- usage statistics
+
+
+def _used(t, reads, writes=0):
+    t.reads, t.activity = reads, reads + writes
+    return t
+
+
+def _findings(schema, rule):
+    return [f for f in analyze(schema).findings if f.rule == rule]
+
+
+def test_unused_index_is_reported_with_concurrent_drop():
+    t = _used(tbl("orders", cols=("id", "status"), rows=50_000,
+                  indexes=[Index("ix_orders_status", ["status"], scans=0)]), reads=900)
+    [f] = _findings(Schema(tables=[t], dialect="postgresql", stats_days=40), "unused-index")
+    assert f.severity == "low" and "40 days" in f.detail and "replicas" in f.detail
+    assert f.suggestion.endswith('DROP INDEX CONCURRENTLY "ix_orders_status";')
+
+
+def test_unused_index_skips_what_it_cannot_judge():
+    def found(ix, reads=900, days=40):
+        t = _used(tbl("orders", cols=("id", "status"), indexes=[ix]), reads=reads)
+        return bool(_findings(Schema(tables=[t], dialect="postgresql", stats_days=days), "unused-index"))
+
+    assert found(Index("ix", ["status"], scans=0))
+    assert found(Index("ix", ["status"], scans=0), days=None)  # statistics never reset
+    assert not found(Index("ix", ["status"], scans=3))
+    assert not found(Index("ix", ["status"], scans=None))  # no stats / backs a constraint
+    assert not found(Index("ix", ["status"], scans=0, unique=True))
+    assert not found(Index("ix", ["status"], scans=0), days=2)  # counters too young
+    assert not found(Index("ix", ["status"], scans=0), reads=0)  # whole table unread
+
+
+def test_unused_index_keeps_the_only_index_of_a_foreign_key():
+    fk = ForeignKey(None, ["user_id"], "users", ["id"])
+    only = tbl("posts", cols=("id", "user_id"), fks=[fk], indexes=[Index("ix_user", ["user_id"], scans=0)])
+    schema = Schema(tables=[tbl("users"), _used(only, reads=10)], dialect="postgresql")
+    assert not _findings(schema, "unused-index")
+
+    both = tbl("posts", cols=("id", "user_id", "created"), fks=[fk], indexes=[
+        Index("ix_user", ["user_id"], scans=0), Index("ix_user_created", ["user_id", "created"], scans=5)])
+    schema = Schema(tables=[tbl("users"), _used(both, reads=10)], dialect="postgresql")
+    # ix_user is a prefix of ix_user_created: reported once, as redundant, not twice
+    assert not _findings(schema, "unused-index")
+    assert [f.title for f in _findings(schema, "redundant-index")] == ["Index `ix_user` on `posts` is redundant"]
+
+
+def test_unread_table():
+    def finding(rows, reads, writes, days=30):
+        t = _used(tbl("events", rows=rows), reads, writes)
+        found = _findings(Schema(tables=[t], dialect="postgresql", stats_days=days), "unread-table")
+        return found[0] if found else None
+
+    write_only = finding(5_000, 0, 1_200)
+    assert write_only.severity == "info" and "audit logs" in write_only.detail
+    untouched = finding(5_000, 0, 0)
+    assert untouched.severity == "low" and "~5,000 rows" in untouched.detail
+    assert finding(0, 0, 0) is None  # empty and untouched: orphan-table / empty-table cover it
+    assert finding(5_000, 7, 1_200) is None
+    assert finding(5_000, 0, 1_200, days=1) is None
+    assert not _findings(Schema(tables=[tbl("events", rows=5_000)]), "unread-table")  # no stats (SQLite, MySQL)
+
+
+def test_usage_stats_roundtrip():
+    t = _used(tbl("t", indexes=[Index("ix", ["id"], scans=4)]), reads=3, writes=2)
+    back = Schema.from_dict(Schema(tables=[t], stats_days=12.5).to_dict())
+    assert back.stats_days == 12.5 and back.tables[0].reads == 3 and back.tables[0].indexes[0].scans == 4

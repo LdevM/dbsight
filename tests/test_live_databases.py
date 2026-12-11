@@ -73,5 +73,15 @@ def test_live_database(dialect):
     assert ("no-primary-key", "audit_log") in rules
     assert ("orphan-table", "audit_log") in rules
     assert ("circular-dependency", "departments") in rules
+    products = schema.table("products")
+    [ix] = [ix for ix in products.indexes if ix.name == "ix_products_name"]
+    if dialect == "postgresql":
+        # Usage counters: plain indexes get a scan count, constraint indexes don't.
+        assert isinstance(ix.scans, int) and isinstance(products.reads, int)
+        uniques = [ix for ix in schema.table("users").indexes if ix.unique]
+        assert uniques and all(ix.scans is None for ix in uniques)
+    else:
+        assert ix.scans is None and products.reads is None
+
     # INTEGER/BIGINT mismatch does not exist in the fixture; types must line up.
     assert not [f for f in report.findings if f.rule == "fk-type-mismatch"]

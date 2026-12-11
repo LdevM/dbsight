@@ -233,20 +233,47 @@ def _collect_row_counts(conn, schema: Schema, default_schema, text) -> None:
                     "SELECT n.nspname, c.relname, "
                     "COALESCE(NULLIF(c.reltuples, -1)::bigint, NULLIF(s.n_live_tup, 0)), "
                     "COALESCE(s.seq_scan, 0) + COALESCE(s.idx_scan, 0) + COALESCE(s.n_tup_ins, 0) "
-                    "+ COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0) "
+                    "+ COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0), "
+                    "COALESCE(s.seq_scan, 0) + COALESCE(s.idx_scan, 0) "
                     "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                     "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
                     "WHERE c.relkind IN ('r', 'p')"
                 )
             )
-            counts, activity = {}, {}
-            for nsp, rel, est, act in rows:
+            counts, activity, reads = {}, {}, {}
+            for nsp, rel, est, act, rd in rows:
                 key = rel if nsp == default_schema else f"{nsp}.{rel}"
                 counts[key] = None if est is None or est < 0 else int(est)
                 activity[key] = int(act) if act is not None else None
+                reads[key] = int(rd) if rd is not None else None
+            # Indexes backing a primary key, unique or exclusion constraint are left
+            # without a scan count: they enforce something, so "unused" doesn't apply.
+            rows = conn.execute(
+                text(
+                    "SELECT s.schemaname, s.relname, s.indexrelname, s.idx_scan, "
+                    "EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = s.indexrelid "
+                    "AND k.contype IN ('p', 'u', 'x')) "
+                    "FROM pg_stat_user_indexes s"
+                )
+            )
+            scans = {}
+            for nsp, rel, ixname, n, constraint in rows:
+                key = rel if nsp == default_schema else f"{nsp}.{rel}"
+                if n is not None and not constraint:
+                    scans[(key, ixname)] = int(n)
+            age = conn.execute(
+                text(
+                    "SELECT EXTRACT(EPOCH FROM now() - stats_reset) / 86400 "
+                    "FROM pg_stat_database WHERE datname = current_database()"
+                )
+            ).scalar()
+            schema.stats_days = round(float(age), 1) if age is not None else None
             for t in schema.tables:
                 t.row_count = counts.get(t.id)
                 t.activity = activity.get(t.id)
+                t.reads = reads.get(t.id)
+                for ix in t.indexes:
+                    ix.scans = scans.get((t.id, ix.name))
         elif dialect in ("mysql", "mariadb"):
             rows = conn.execute(
                 text("SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_ROWS FROM information_schema.TABLES")
@@ -264,6 +291,10 @@ def _collect_row_counts(conn, schema: Schema, default_schema, text) -> None:
     except Exception:
         # Statistics are a bonus; never fail the whole run because of them.
         conn.rollback()
+        schema.stats_days = None
         for t in schema.tables:
             t.row_count = None
             t.activity = None
+            t.reads = None
+            for ix in t.indexes:
+                ix.scans = None
