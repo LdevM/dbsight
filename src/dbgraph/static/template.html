@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root {
+  --bg: #0d1117; --panel: #151b23; --panel-2: #1c232d; --border: #2a3340;
+  --text: #e6edf3; --muted: #8b98a8; --faint: #5d6b7c;
+  --accent: #58a6ff; --node: #2f81f7; --node-border: #79b8ff;
+  --high: #f85149; --medium: #f0883e; --low: #d29922; --info: #8b98a8;
+  --inferred: #d29922; --ok: #3fb950;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+code, .mono { font-family: var(--mono); font-size: 12px; }
+
+#app { display: grid; grid-template-columns: 360px 1fr; height: 100vh; }
+#sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+#main { position: relative; min-width: 0; }
+#cy { position: absolute; inset: 0; }
+
+/* header */
+.brand { padding: 16px 18px 12px; border-bottom: 1px solid var(--border); }
+.brand h1 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+.brand h1 svg { flex: none; }
+.brand .db { color: var(--muted); margin-top: 4px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+.stat { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; cursor: default; }
+.stat[data-action] { cursor: pointer; }
+.stat[data-action]:hover { border-color: var(--accent); }
+.stat .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stat .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.stat.warn .v { color: var(--high); }
+
+.tabs { display: flex; gap: 4px; padding: 10px 18px 0; border-bottom: 1px solid var(--border); }
+.tab { background: none; border: 0; border-bottom: 2px solid transparent; padding: 6px 10px 8px; color: var(--muted); cursor: pointer; }
+.tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.tab .n { background: var(--panel-2); border-radius: 10px; padding: 0 6px; margin-left: 4px; font-size: 11px; }
+
+.chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 18px; }
+.chip { border: 1px solid var(--border); background: var(--panel-2); border-radius: 999px; padding: 2px 10px; cursor: pointer; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.chip.off { opacity: .4; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.high { background: var(--high); } .dot.medium { background: var(--medium); }
+.dot.low { background: var(--low); } .dot.info { background: var(--info); }
+
+.list { overflow-y: auto; flex: 1; min-height: 0; padding: 0 10px 16px; }
+.item { padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+.item:hover { background: var(--panel-2); }
+.item.active { background: var(--panel-2); border-color: var(--border); }
+.item .t { display: flex; gap: 8px; align-items: baseline; }
+.item .t .dot { transform: translateY(-1px); }
+.item .rule { color: var(--faint); font-size: 11px; font-family: var(--mono); margin-left: 16px; }
+.item .row { display: flex; justify-content: space-between; gap: 8px; }
+.item .meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.empty { color: var(--muted); padding: 24px 10px; text-align: center; }
+.table-search { margin: 10px 18px 4px; }
+
+input[type=search] { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; outline: none; }
+input[type=search]:focus { border-color: var(--accent); }
+
+/* toolbar */
+#toolbar { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; gap: 8px; align-items: center; z-index: 5; pointer-events: none; flex-wrap: wrap; }
+#toolbar > * { pointer-events: auto; }
+.tb-group { display: flex; align-items: center; gap: 2px; background: rgba(21,27,35,.92); border: 1px solid var(--border); border-radius: 10px; padding: 3px; backdrop-filter: blur(6px); }
+.tb-btn { background: none; border: 0; border-radius: 7px; padding: 5px 10px; cursor: pointer; color: var(--muted); white-space: nowrap; }
+.tb-btn:hover { color: var(--text); background: var(--panel-2); }
+.tb-btn.on { color: var(--text); background: var(--panel-2); }
+#search { width: 220px; border: 0; background: none; padding: 5px 8px; }
+.tb-group select { background: none; border: 0; padding: 5px 6px; color: var(--text); cursor: pointer; }
+.tb-group select option { background: var(--panel); }
+.spacer { flex: 1; }
+
+/* legend */
+#legend { position: absolute; left: 12px; bottom: 12px; background: rgba(21,27,35,.92); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; display: flex; gap: 14px; color: var(--muted); font-size: 12px; z-index: 5; flex-wrap: wrap; }
+#legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.ln { width: 22px; height: 0; border-top: 2px solid #6e7b8b; display: inline-block; }
+.ln.dash { border-top: 2px dashed var(--inferred); }
+
+/* details panel */
+#details { position: absolute; top: 60px; right: 12px; bottom: 12px; width: 400px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; z-index: 6; display: none; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,.45); }
+#details.open { display: flex; }
+#details header { padding: 14px 16px 10px; border-bottom: 1px solid var(--border); }
+#details header .name { font-size: 16px; font-weight: 600; font-family: var(--mono); word-break: break-all; }
+#details header .sub { color: var(--muted); font-size: 12px; margin-top: 4px; display: flex; gap: 12px; flex-wrap: wrap; }
+#details .close { position: absolute; top: 10px; right: 10px; background: none; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; padding: 2px 8px; border-radius: 6px; }
+#details .close:hover { background: var(--panel-2); color: var(--text); }
+#details .body { overflow-y: auto; padding: 4px 16px 16px; }
+#details h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; font-weight: 600; }
+.cols { width: 100%; border-collapse: collapse; }
+.cols td { padding: 4px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.cols td:first-child { width: 34px; white-space: nowrap; }
+.cols .ty { color: var(--muted); font-family: var(--mono); font-size: 11px; text-align: right; }
+.cols .nn { color: var(--faint); font-size: 10px; }
+.badge { display: inline-block; font-size: 9px; font-weight: 700; padding: 0 4px; border-radius: 3px; letter-spacing: .03em; line-height: 15px; }
+.badge.pk { background: #3b2e00; color: #e3b341; }
+.badge.fk { background: #0c2d6b; color: #79c0ff; }
+.badge.ifk { background: #3d2a00; color: var(--inferred); }
+.rel { display: flex; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.rel:hover { background: var(--panel-2); }
+.rel .via { color: var(--muted); font-family: var(--mono); font-size: 11px; text-align: right; }
+.rel.inferred .tn::after { content: " (inferred)"; color: var(--inferred); font-size: 11px; }
+.finding { border: 1px solid var(--border); border-left: 3px solid var(--info); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; background: var(--panel-2); }
+.finding.high { border-left-color: var(--high); } .finding.medium { border-left-color: var(--medium); }
+.finding.low { border-left-color: var(--low); }
+.finding .ft { font-weight: 600; margin-bottom: 4px; }
+.finding .fd { color: var(--muted); }
+.finding code.inline { background: var(--bg); padding: 0 4px; border-radius: 4px; }
+.sqlbox { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; margin: 8px 0 0; }
+.sqlbox .bar { display: flex; justify-content: space-between; align-items: center; padding: 3px 4px 3px 10px; border-bottom: 1px solid var(--border); color: var(--faint); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
+.sqlbox button { background: var(--panel-2); border: 1px solid var(--border); border-radius: 5px; color: var(--muted); font-size: 11px; padding: 1px 8px; cursor: pointer; }
+.sqlbox button:hover { color: var(--text); }
+.sqlbox pre { margin: 0; padding: 8px 10px; overflow-x: auto; font-family: var(--mono); font-size: 11.5px; white-space: pre; }
+.ok { color: var(--ok); }
+
+#toast { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; z-index: 10; opacity: 0; transition: opacity .2s; pointer-events: none; }
+#toast.show { opacity: 1; }
+.foot { padding: 8px 18px; border-top: 1px solid var(--border); color: var(--faint); font-size: 11px; }
+.foot a { color: var(--muted); }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand">
+      <h1>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7.2 7.3 10.5 16M16.8 7.3 13.5 16M7.5 6h9"/></svg>
+        dbgraph
+      </h1>
+      <div class="db" id="dbname"></div>
+    </div>
+    <div class="stats" id="stats"></div>
+    <div class="tabs">
+      <button class="tab active" data-tab="issues">Issues<span class="n" id="n-issues"></span></button>
+      <button class="tab" data-tab="tables">Tables<span class="n" id="n-tables"></span></button>
+    </div>
+    <div id="tab-issues" style="display:flex;flex-direction:column;flex:1;min-height:0">
+      <div class="chips" id="sev-chips"></div>
+      <div class="list" id="issues"></div>
+    </div>
+    <div id="tab-tables" style="display:none;flex-direction:column;flex:1;min-height:0">
+      <div class="table-search"><input type="search" id="table-filter" placeholder="Filter tables…"></div>
+      <div class="chips" id="sort-chips"></div>
+      <div class="list" id="tables"></div>
+    </div>
+    <div class="foot" id="foot"></div>
+  </aside>
+  <main id="main">
+    <div id="cy"></div>
+    <div id="toolbar">
+      <div class="tb-group"><input type="search" id="search" placeholder="Find table…  ( / )" autocomplete="off" list="table-names"><datalist id="table-names"></datalist></div>
+      <div class="tb-group">
+        <select id="layout" title="Layout">
+          <option value="fcose">Force layout</option>
+          <option value="breadthfirst">Hierarchy</option>
+          <option value="concentric">By connections</option>
+          <option value="grid">Grid</option>
+        </select>
+      </div>
+      <div class="tb-group">
+        <button class="tb-btn on" id="t-inferred" title="Show relations inferred from column names">Inferred</button>
+        <button class="tb-btn on" id="t-orphans" title="Show tables with no relationships">Orphans</button>
+        <button class="tb-btn" id="t-issues" title="Show only tables with issues">Only issues</button>
+      </div>
+      <div class="spacer"></div>
+      <div class="tb-group">
+        <button class="tb-btn" id="b-fit" title="Fit to screen">Fit</button>
+        <button class="tb-btn" id="b-png" title="Download as PNG">PNG</button>
+      </div>
+    </div>
+    <div id="legend">
+      <span><i class="sw" style="background:var(--node)"></i>Table</span>
+      <span><i class="sw" style="background:var(--high)"></i>Orphan</span>
+      <span><i class="sw" style="background:var(--node);box-shadow:inset 0 0 0 2px var(--medium)"></i>Has issues</span>
+      <span><i class="ln"></i>Foreign key</span>
+      <span><i class="ln dash"></i>Inferred</span>
+      <span style="color:var(--faint)">Size = connections · Arrow points to the referenced table</span>
+    </div>
+    <section id="details" aria-live="polite"></section>
+    <div id="toast"></div>
+  </main>
+</div>
+
+<script>__VENDOR__</script>
+<script id="dbgraph-data" type="application/json">__DATA__</script>
+<script>
+(function () {
+  "use strict";
+  const DATA = JSON.parse(document.getElementById("dbgraph-data").textContent);
+  if (window.cytoscapeFcose) cytoscape.use(window.cytoscapeFcose);
+
+  const SEV = ["high", "medium", "low", "info"];
+  const SEV_LABEL = { high: "High", medium: "Medium", low: "Low", info: "Info" };
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const md = (s) => esc(s).replace(/`([^`]+)`/g, '<code class="inline">$1</code>');
+  const fmt = (n) => n == null ? "–" : n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M" : n >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
+
+  const tables = new Map(DATA.tables.map((t) => [t.id, t]));
+  const findingsByTable = new Map();
+  DATA.findings.forEach((f, i) => { f.idx = i; (f.tables.length ? f.tables : [f.table]).forEach((t) => { if (!findingsByTable.has(t)) findingsByTable.set(t, []); findingsByTable.get(t).push(f); }); });
+  const worstSev = (tid) => { const fs = (findingsByTable.get(tid) || []).filter((f) => f.table === tid); for (const s of SEV) if (fs.some((f) => f.severity === s)) return s; return null; };
+
+  // ---------- header & stats ----------
+  const S = DATA.summary;
+  $("#dbname").textContent = [DATA.meta.database, DATA.meta.dialect].filter(Boolean).join(" · ");
+  document.title = "dbgraph · " + (DATA.meta.database || "schema");
+  const issues = S.findings.high + S.findings.medium + S.findings.low;
+  $("#stats").innerHTML = [
+    ["Tables", S.tables, ""], ["Relations", S.relations, ""], ["Inferred", S.inferred_relations, ""],
+    ["Orphans", S.orphans, S.orphans ? "warn" : "", "orphans"], ["Clusters", S.clusters, ""], ["Issues", issues, S.findings.high ? "warn" : "", "issues"],
+  ].map(([k, v, cls, act]) => `<div class="stat ${cls}" ${act ? `data-action="${act}"` : ""}><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
+  $("#n-issues").textContent = DATA.findings.length;
+  $("#n-tables").textContent = DATA.tables.length;
+  $("#foot").innerHTML = `Generated ${esc(DATA.meta.generated_at)} · <a href="${esc(DATA.meta.repo)}" target="_blank" rel="noopener">dbgraph ${esc(DATA.meta.version)}</a>`;
+  $("#table-names").innerHTML = DATA.tables.map((t) => `<option value="${esc(t.id)}">`).join("");
+
+  // ---------- graph ----------
+  const maxDeg = Math.max(1, ...DATA.tables.map((t) => t.degree));
+  const elements = [];
+  DATA.tables.forEach((t) => {
+    const sev = worstSev(t.id);
+    elements.push({ data: {
+      id: t.id, label: t.name + (t.row_count != null ? "\n" + fmt(t.row_count) + " rows" : ""),
+      size: 34 + 46 * Math.sqrt(t.degree / maxDeg), orphan: t.degree === 0 ? 1 : 0,
+      sev: sev || "none", issues: sev && sev !== "info" ? 1 : 0,
+    } });
+  });
+  DATA.edges.forEach((e, i) => {
+    if (!tables.has(e.source) || !tables.has(e.target)) return;
+    elements.push({ data: { id: "e" + i, source: e.source, target: e.target, kind: e.kind, label: e.columns.join(", ") } });
+  });
+
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const cy = cytoscape({
+    container: $("#cy"), elements, wheelSensitivity: 0.25, minZoom: 0.05, maxZoom: 3,
+    style: [
+      { selector: "node", style: {
+        "shape": "round-rectangle", "width": "data(size)", "height": "data(size)",
+        "background-color": css("--node"), "background-opacity": 0.92,
+        "border-width": 1.5, "border-color": css("--node-border"),
+        "label": "data(label)", "color": "#e6edf3", "font-size": 11, "font-weight": 600,
+        "text-valign": "bottom", "text-margin-y": 5, "text-wrap": "wrap", "line-height": 1.35,
+        "text-outline-color": css("--bg"), "text-outline-width": 2.5, "min-zoomed-font-size": 6,
+      } },
+      { selector: "node[issues = 1][sev = 'high']", style: { "border-width": 3, "border-color": css("--high") } },
+      { selector: "node[issues = 1][sev = 'medium']", style: { "border-width": 3, "border-color": css("--medium") } },
+      { selector: "node[issues = 1][sev = 'low']", style: { "border-width": 3, "border-color": css("--low") } },
+      { selector: "node[orphan = 1]", style: { "background-color": css("--high"), "background-opacity": 0.85, "border-color": "#ffa198" } },
+      { selector: "edge", style: {
+        "width": 1.6, "line-color": "#4a5666", "target-arrow-color": "#4a5666", "target-arrow-shape": "triangle",
+        "arrow-scale": 0.9, "curve-style": "bezier", "control-point-step-size": 30,
+        "font-size": 9, "color": css("--muted"), "text-rotation": "autorotate", "text-outline-color": css("--bg"), "text-outline-width": 2,
+      } },
+      { selector: "edge[kind = 'inferred']", style: { "line-style": "dashed", "line-dash-pattern": [6, 4], "line-color": css("--inferred"), "target-arrow-color": css("--inferred"), "opacity": 0.85 } },
+      { selector: "edge:loop", style: { "loop-direction": "-45deg", "loop-sweep": "-60deg", "control-point-step-size": 50 } },
+      { selector: ".faded", style: { "opacity": 0.12, "text-opacity": 0.1 } },
+      { selector: "node.hl", style: { "border-width": 3, "border-color": "#ffffff", "z-index": 10 } },
+      { selector: "edge.hl", style: { "width": 2.6, "line-color": css("--accent"), "target-arrow-color": css("--accent"), "label": "data(label)", "z-index": 9 } },
+      { selector: "edge.hl[kind = 'inferred']", style: { "line-color": css("--inferred"), "target-arrow-color": css("--inferred") } },
+      { selector: "node:selected", style: { "border-width": 4, "border-color": "#ffffff", "overlay-opacity": 0 } },
+    ],
+  });
+
+  const LAYOUTS = {
+    fcose: { name: window.cytoscapeFcose ? "fcose" : "cose", quality: "proof", randomize: true, animate: false,
+      nodeRepulsion: 12000, idealEdgeLength: 110, edgeElasticity: 0.35, gravity: 0.25, gravityRangeCompound: 1.5,
+      nodeSeparation: 110, nodeDimensionsIncludeLabels: true, packComponents: true, tile: true,
+      tilingPaddingVertical: 40, tilingPaddingHorizontal: 70, padding: 60 },
+    breadthfirst: { name: "breadthfirst", directed: true, spacingFactor: 1.15, padding: 60, animate: false,
+      roots: () => cy.nodes(":visible").filter((n) => n.outgoers("edge:visible").filter((e) => e.target().id() !== n.id()).length === 0) },
+    concentric: { name: "concentric", concentric: (n) => n.degree(false), levelWidth: () => 2, minNodeSpacing: 30, padding: 60, animate: false },
+    grid: { name: "grid", padding: 60, avoidOverlapPadding: 30, sort: (a, b) => b.degree(false) - a.degree(false), animate: false },
+  };
+  function runLayout() {
+    const name = $("#layout").value;
+    const opts = Object.assign({}, LAYOUTS[name]);
+    if (typeof opts.roots === "function") opts.roots = opts.roots();
+    cy.elements(":visible").layout(opts).run();
+    cy.fit(cy.elements(":visible"), 60);
+  }
+
+  // ---------- filters ----------
+  const state = { inferred: true, orphans: true, onlyIssues: false };
+  function applyFilters() {
+    cy.batch(() => {
+      cy.nodes().forEach((n) => {
+        const t = tables.get(n.id());
+        let show = true;
+        if (!state.orphans && t.degree === 0) show = false;
+        if (state.onlyIssues && !n.data("issues")) show = false;
+        n.style("display", show ? "element" : "none");
+      });
+      cy.edges("[kind = 'inferred']").style("display", state.inferred ? "element" : "none");
+    });
+  }
+  function toggle(btn, key) {
+    $(btn).addEventListener("click", () => { state[key] = !state[key]; $(btn).classList.toggle("on", state[key]); applyFilters(); runLayout(); });
+  }
+  toggle("#t-inferred", "inferred"); toggle("#t-orphans", "orphans"); toggle("#t-issues", "onlyIssues");
+  $("#layout").addEventListener("change", runLayout);
+  $("#b-fit").addEventListener("click", () => fitTo(cy.elements(":visible"), 50));
+  $("#b-png").addEventListener("click", () => {
+    const a = document.createElement("a");
+    a.href = cy.png({ full: true, scale: 2, bg: css("--bg") });
+    a.download = (DATA.meta.database || "schema").replace(/[^\w.-]+/g, "_") + "-dbgraph.png";
+    a.click();
+  });
+
+  // Fit elements into the part of the canvas not covered by the details panel.
+  function fitTo(eles, padding = 80) {
+    if (!eles || !eles.length) return;
+    const panelOpen = $("#details").classList.contains("open");
+    const W = cy.width(), H = cy.height();
+    const right = panelOpen ? $("#details").offsetWidth + 24 : 0;
+    const top = 56; // toolbar
+    const bb = eles.boundingBox();
+    const aw = Math.max(100, W - right - 2 * padding), ah = Math.max(100, H - top - 2 * padding);
+    const zoom = Math.min(cy.maxZoom(), 1.6, aw / Math.max(bb.w, 1), ah / Math.max(bb.h, 1));
+    const cx = (W - right) / 2, cyy = top + (H - top) / 2;
+    cy.animate({ zoom, pan: { x: cx - zoom * (bb.x1 + bb.w / 2), y: cyy - zoom * (bb.y1 + bb.h / 2) } }, { duration: 350 });
+  }
+
+  // ---------- focus / details ----------
+  function clearFocus() { cy.elements().removeClass("faded hl"); cy.nodes().unselect(); }
+  function focusTables(ids, center) {
+    clearFocus();
+    const set = cy.collection(ids.map((id) => cy.getElementById(id)).filter((n) => n.nonempty()));
+    if (!set.length) return;
+    let hood = set;
+    if (ids.length === 1) hood = set.closedNeighborhood();
+    else hood = set.union(set.edgesWith(set));
+    cy.elements().not(hood).addClass("faded");
+    hood.addClass("hl");
+    if (center !== false) fitTo(hood);
+  }
+
+  function selectTable(id, opts = {}) {
+    const t = tables.get(id);
+    if (!t) return;
+    const node = cy.getElementById(id);
+    if (node.style("display") === "none") { state.orphans = true; state.onlyIssues = false; $("#t-orphans").classList.add("on"); $("#t-issues").classList.remove("on"); applyFilters(); }
+    renderDetails(t);
+    focusTables([id], opts.center);
+    node.select();
+    document.querySelectorAll("#tables .item").forEach((el) => el.classList.toggle("active", el.dataset.id === id));
+    if (location.hash !== "#table=" + encodeURIComponent(id)) history.replaceState(null, "", "#table=" + encodeURIComponent(id));
+  }
+
+  function renderDetails(t) {
+    const fkCols = new Set(), ifkCols = new Set();
+    const out = DATA.edges.filter((e) => e.source === t.id), inc = DATA.edges.filter((e) => e.target === t.id && e.source !== t.id);
+    out.forEach((e) => e.columns.forEach((c) => (e.kind === "fk" ? fkCols : ifkCols).add(c)));
+    const fs = findingsByTable.get(t.id) || [];
+    const rel = (e, other, cols) => `<div class="rel ${e.kind === "inferred" ? "inferred" : ""}" data-goto="${esc(other)}"><span class="tn mono">${esc(other)}</span><span class="via">${esc(cols)}</span></div>`;
+    $("#details").innerHTML = `
+      <button class="close" title="Close (Esc)">×</button>
+      <header>
+        <div class="name">${esc(t.id)}</div>
+        <div class="sub"><span>${t.columns.length} columns</span><span>${t.row_count != null ? fmt(t.row_count) + " rows" : "rows: n/a"}</span><span>${t.degree} relations</span>${t.activity != null ? `<span title="Reads + writes since the database statistics were last reset">${fmt(t.activity)} reads/writes</span>` : ""}</div>
+        ${t.comment ? `<div class="sub">${esc(t.comment)}</div>` : ""}
+      </header>
+      <div class="body">
+        ${fs.length ? `<h3>Issues (${fs.length})</h3>` + fs.map(renderFinding).join("") : `<h3>Issues</h3><div class="ok">No issues found for this table.</div>`}
+        <h3>Columns</h3>
+        <table class="cols">${t.columns.map((c) => `<tr>
+          <td>${c.primary_key ? '<span class="badge pk">PK</span> ' : ""}${fkCols.has(c.name) ? '<span class="badge fk">FK</span>' : ""}${ifkCols.has(c.name) ? '<span class="badge ifk">FK?</span>' : ""}</td>
+          <td class="mono">${esc(c.name)} ${c.nullable ? "" : '<span class="nn">NOT NULL</span>'}</td>
+          <td class="ty">${esc(c.type)}</td></tr>`).join("")}</table>
+        <h3>References (${out.length})</h3>
+        ${out.length ? out.map((e) => rel(e, e.target, e.columns.join(", ") + " → " + e.ref_columns.join(", "))).join("") : '<div class="empty" style="padding:6px">None</div>'}
+        <h3>Referenced by (${inc.length})</h3>
+        ${inc.length ? inc.map((e) => rel(e, e.source, e.columns.join(", "))).join("") : '<div class="empty" style="padding:6px">None</div>'}
+        <h3>Indexes (${t.indexes.length + (t.primary_key.length ? 1 : 0)})</h3>
+        ${t.primary_key.length ? `<div class="rel"><span class="mono">PRIMARY KEY</span><span class="via">${esc(t.primary_key.join(", "))}</span></div>` : ""}
+        ${t.indexes.map((ix) => `<div class="rel"><span class="mono">${esc(ix.name || "(unnamed)")}${ix.unique ? ' <span class="badge pk">UNIQUE</span>' : ""}</span><span class="via">${esc(ix.columns.join(", "))}</span></div>`).join("")}
+      </div>`;
+    $("#details").classList.add("open");
+  }
+
+  function renderFinding(f) {
+    return `<div class="finding ${f.severity}">
+      <div class="ft">${md(f.title)}</div>
+      <div class="fd">${md(f.detail)}</div>
+      ${f.suggestion ? `<div class="sqlbox"><div class="bar">Suggested fix<button data-copy>Copy</button></div><pre>${esc(f.suggestion)}</pre></div>` : ""}
+    </div>`;
+  }
+
+  function closeDetails() {
+    $("#details").classList.remove("open"); clearFocus();
+    document.querySelectorAll(".item.active").forEach((el) => el.classList.remove("active"));
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+
+  $("#details").addEventListener("click", (ev) => {
+    if (ev.target.closest(".close")) return closeDetails();
+    const copy = ev.target.closest("[data-copy]");
+    if (copy) {
+      const sql = copy.closest(".sqlbox").querySelector("pre").textContent;
+      navigator.clipboard.writeText(sql).then(() => toast("SQL copied"), () => toast("Copy failed"));
+      return;
+    }
+    const go = ev.target.closest("[data-goto]");
+    if (go) selectTable(go.dataset.goto);
+  });
+
+  cy.on("tap", "node", (ev) => selectTable(ev.target.id(), { center: false }));
+  cy.on("tap", (ev) => { if (ev.target === cy) closeDetails(); });
+  cy.on("mouseover", "node", (ev) => { $("#cy").style.cursor = "pointer"; });
+  cy.on("mouseout", "node", () => { $("#cy").style.cursor = ""; });
+
+  // ---------- sidebar: issues ----------
+  const sevOn = new Set(SEV);
+  function renderSevChips() {
+    $("#sev-chips").innerHTML = SEV.map((s) => `<span class="chip ${sevOn.has(s) ? "" : "off"}" data-sev="${s}"><i class="dot ${s}"></i>${SEV_LABEL[s]} ${S.findings[s]}</span>`).join("");
+  }
+  function renderIssues() {
+    const list = DATA.findings.filter((f) => sevOn.has(f.severity));
+    $("#issues").innerHTML = list.length ? list.map((f) => `
+      <div class="item" data-finding="${f.idx}">
+        <div class="t"><i class="dot ${f.severity}"></i><span>${md(f.title)}</span></div>
+        <div class="rule">${esc(f.rule)}</div>
+      </div>`).join("") : `<div class="empty">${DATA.findings.length ? "No issues for the selected severities." : "No issues found. Nice schema!"}</div>`;
+  }
+  $("#sev-chips").addEventListener("click", (ev) => {
+    const c = ev.target.closest("[data-sev]"); if (!c) return;
+    const s = c.dataset.sev; sevOn.has(s) ? sevOn.delete(s) : sevOn.add(s);
+    renderSevChips(); renderIssues();
+  });
+  $("#issues").addEventListener("click", (ev) => {
+    const it = ev.target.closest("[data-finding]"); if (!it) return;
+    const f = DATA.findings[+it.dataset.finding];
+    document.querySelectorAll("#issues .item").forEach((el) => el.classList.toggle("active", el === it));
+    if (f.tables.length <= 1) selectTable(f.table);
+    else { selectTable(f.table, { center: false }); focusTables(f.tables); }
+  });
+
+  // ---------- sidebar: tables ----------
+  let sortBy = "relations";
+  const SORTS = { relations: (a, b) => b.degree - a.degree || a.id.localeCompare(b.id), name: (a, b) => a.id.localeCompare(b.id),
+    rows: (a, b) => (b.row_count ?? -1) - (a.row_count ?? -1), issues: (a, b) => ((findingsByTable.get(b.id) || []).length - (findingsByTable.get(a.id) || []).length) };
+  function renderTables() {
+    $("#sort-chips").innerHTML = "Sort: " + Object.keys(SORTS).map((k) => `<span class="chip ${k === sortBy ? "" : "off"}" data-sort="${k}">${k}</span>`).join("");
+    const q = $("#table-filter").value.trim().toLowerCase();
+    const rows = DATA.tables.filter((t) => !q || t.id.toLowerCase().includes(q)).sort(SORTS[sortBy]);
+    $("#tables").innerHTML = rows.map((t) => {
+      const sev = worstSev(t.id);
+      return `<div class="item" data-id="${esc(t.id)}"><div class="row">
+        <span class="mono">${sev && sev !== "info" ? `<i class="dot ${sev}"></i> ` : ""}${esc(t.id)}</span>
+        <span class="meta">${t.degree === 0 ? '<span style="color:var(--high)">orphan</span>' : t.degree + " rel"} · ${fmt(t.row_count)} rows</span></div></div>`;
+    }).join("") || '<div class="empty">No tables match.</div>';
+  }
+  $("#sort-chips").addEventListener("click", (ev) => { const c = ev.target.closest("[data-sort]"); if (c) { sortBy = c.dataset.sort; renderTables(); } });
+  $("#table-filter").addEventListener("input", renderTables);
+  $("#tables").addEventListener("click", (ev) => { const it = ev.target.closest("[data-id]"); if (it) selectTable(it.dataset.id); });
+
+  // tabs
+  function showTab(name) {
+    document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    $("#tab-issues").style.display = name === "issues" ? "flex" : "none";
+    $("#tab-tables").style.display = name === "tables" ? "flex" : "none";
+  }
+  document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+  $("#stats").addEventListener("click", (ev) => {
+    const a = ev.target.closest("[data-action]"); if (!a) return;
+    if (a.dataset.action === "issues") showTab("issues");
+    if (a.dataset.action === "orphans") { const ids = DATA.tables.filter((t) => t.degree === 0).map((t) => t.id); closeDetails(); focusTables(ids); }
+  });
+
+  // search
+  $("#search").addEventListener("change", () => { const v = $("#search").value.trim(); if (tables.has(v)) selectTable(v); });
+  $("#search").addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    const q = $("#search").value.trim().toLowerCase();
+    const hit = DATA.tables.find((t) => t.id.toLowerCase() === q) || DATA.tables.find((t) => t.id.toLowerCase().includes(q));
+    if (hit) selectTable(hit.id); else toast("No table matches “" + q + "”");
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closeDetails();
+    if (ev.key === "/" && document.activeElement.tagName !== "INPUT") { ev.preventDefault(); $("#search").focus(); }
+  });
+
+  let toastTimer;
+  function toast(msg) { const el = $("#toast"); el.textContent = msg; el.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 1600); }
+
+  // ---------- boot ----------
+  renderSevChips(); renderIssues(); renderTables();
+  runLayout();
+  function fromHash() {
+    const m = location.hash.match(/^#table=(.+)$/);
+    if (m) selectTable(decodeURIComponent(m[1]));
+  }
+  fromHash();
+  window.addEventListener("hashchange", fromHash);
+  window.dbgraph = { cy, data: DATA, selectTable };
+})();
+</script>
+</body>
+</html>

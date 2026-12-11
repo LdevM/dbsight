@@ -1,0 +1,20 @@
+name: Feature or new rule
+description: Suggest a feature, an output format or a new analysis rule
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: For a new rule, describe what it detects, its severity, and the SQL fix it would suggest.
+  - type: textarea
+    id: example
+    attributes:
+      label: Example schema
+      render: sql

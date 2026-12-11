@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install ruff
+      - run: ruff check src tests
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+      - name: Smoke test the CLI
+        run: |
+          dbgraph demo --no-open -o demo.html
+          dbgraph report /tmp/dbgraph-demo.db -v
+
+  databases:
+    # Introspection against real PostgreSQL and MySQL servers.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: dbgraph
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: dbgraph
+          MYSQL_DATABASE: dbgraph
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pdbgraph" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DBGRAPH_TEST_POSTGRES_URL: postgresql+psycopg://postgres:dbgraph@localhost:5432/postgres
+      DBGRAPH_TEST_MYSQL_URL: mysql+pymysql://root:dbgraph@127.0.0.1:3306/dbgraph
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev,postgres,mysql]" cryptography
+      - run: pytest -v tests/test_live_databases.py

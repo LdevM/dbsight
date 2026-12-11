@@ -1,0 +1,33 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you run, what did you expect, and what did you get instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: dbgraph version
+      placeholder: "dbgraph --version"
+    validations:
+      required: true
+  - type: input
+    id: database
+    attributes:
+      label: Database and version
+      placeholder: "PostgreSQL 16.2, MySQL 8.0.36, SQLite 3.45..."
+    validations:
+      required: true
+  - type: textarea
+    id: schema
+    attributes:
+      label: Minimal schema to reproduce
+      description: |
+        The smallest CREATE TABLE statements that trigger the problem, or a schema snapshot
+        from `dbgraph export <url> -f schema` (remove anything confidential first).
+      render: sql

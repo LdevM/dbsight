@@ -1,0 +1,622 @@
+"""Graph analysis and optimization rules.
+
+``analyze(schema)`` turns a :class:`Schema` into a :class:`Report`: the
+relationship graph (declared foreign keys plus *inferred* relations that look
+like foreign keys but were never declared) and a list of :class:`Finding`
+objects, each with a severity, an explanation and, when possible, the SQL that
+fixes it.
+
+Adding a rule = writing a function ``def rule_x(ctx) -> Iterable[Finding]`` and
+listing it in ``RULES``. See CONTRIBUTING.md.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field
+
+from .model import Schema, Table
+
+SEVERITIES = ("high", "medium", "low", "info")
+
+# Thresholds; exposed so the CLI/tests can tweak them.
+WIDE_TABLE_COLUMNS = 40
+HUB_MIN_DEGREE = 8
+
+
+@dataclass
+class Edge:
+    source: str  # table that holds the foreign key (child)
+    target: str  # referenced table (parent)
+    columns: list[str]
+    ref_columns: list[str]
+    kind: str = "fk"  # "fk" (declared) or "inferred"
+    name: str | None = None
+
+
+@dataclass
+class Finding:
+    rule: str
+    severity: str
+    table: str | None
+    title: str
+    detail: str
+    suggestion: str | None = None
+    tables: list[str] = field(default_factory=list)  # every table involved
+
+
+@dataclass
+class Report:
+    schema: Schema
+    edges: list[Edge]
+    findings: list[Finding]
+    components: list[list[str]]  # connected components (declared FKs), largest first
+    degree: dict[str, int]  # declared relations per table (in + out, self refs excluded)
+
+    @property
+    def orphans(self) -> list[str]:
+        return sorted(t for t, d in self.degree.items() if d == 0)
+
+    def findings_for(self, table_id: str) -> list[Finding]:
+        return [f for f in self.findings if table_id in f.tables]
+
+    def summary(self) -> dict:
+        by_sev = {s: 0 for s in SEVERITIES}
+        for f in self.findings:
+            by_sev[f.severity] += 1
+        return {
+            "tables": len(self.schema.tables),
+            "columns": sum(len(t.columns) for t in self.schema.tables),
+            "relations": sum(1 for e in self.edges if e.kind == "fk"),
+            "inferred_relations": sum(1 for e in self.edges if e.kind == "inferred"),
+            "orphans": len(self.orphans),
+            "clusters": sum(1 for c in self.components if len(c) > 1),
+            "findings": by_sev,
+        }
+
+    def to_dict(self) -> dict:
+        return {
+            "format": "dbgraph-report",
+            "version": 1,
+            "summary": self.summary(),
+            "schema": self.schema.to_dict(),
+            "edges": [asdict(e) for e in self.edges],
+            "findings": [asdict(f) for f in self.findings],
+            "components": self.components,
+            "degree": self.degree,
+        }
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+
+def quote(identifier: str, dialect: str = "postgresql") -> str:
+    """Quote a (possibly schema-qualified) identifier for the given dialect."""
+    if dialect in ("mysql", "mariadb"):
+        o, c = "`", "`"
+    elif dialect == "mssql":
+        o, c = "[", "]"
+    else:
+        o, c = '"', '"'
+    return ".".join(o + part.replace(c, c + c) + c for part in identifier.split("."))
+
+
+def _is_mysql(dialect: str) -> bool:
+    return dialect in ("mysql", "mariadb")
+
+
+def _norm_type(t: str) -> str:
+    t = t.upper().replace(" ", "")
+    aliases = {"INT": "INTEGER", "INT4": "INTEGER", "INT8": "BIGINT", "SERIAL": "INTEGER",
+               "BIGSERIAL": "BIGINT", "INT2": "SMALLINT", "CHARACTERVARYING": "VARCHAR"}
+    base = t.split("(")[0]
+    return aliases.get(base, base) + (t[len(base):] if "(" in t else "")
+
+
+def _sqlite_affinity(t: str) -> str:
+    """https://www.sqlite.org/datatype3.html#determination_of_column_affinity"""
+    t = t.upper()
+    if "INT" in t:
+        return "INTEGER"
+    if any(k in t for k in ("CHAR", "CLOB", "TEXT")):
+        return "TEXT"
+    if "BLOB" in t or not t:
+        return "BLOB"
+    if any(k in t for k in ("REAL", "FLOA", "DOUB")):
+        return "REAL"
+    return "NUMERIC"
+
+
+def _plural_candidates(stem: str) -> list[str]:
+    stem = stem.lower()
+    cands = [stem, stem + "s", stem + "es"]
+    if stem.endswith("y"):
+        cands.append(stem[:-1] + "ies")
+    if stem.endswith("s"):  # "status_id" -> "status" / "statuses"
+        cands.append(stem + "es")
+    return cands
+
+
+_ID_SUFFIX = re.compile(r"^(?P<stem>.+?)(?:_id|Id|ID)$")
+
+
+class Context:
+    """Precomputed lookups shared by all rules."""
+
+    def __init__(self, schema: Schema, edges: list[Edge]):
+        self.schema = schema
+        self.dialect = schema.dialect
+        self.edges = edges
+        self.tables: dict[str, Table] = {t.id: t for t in schema.tables}
+        self.declared = [e for e in edges if e.kind == "fk"]
+        self.inferred = [e for e in edges if e.kind == "inferred"]
+        self.out_edges: dict[str, list[Edge]] = defaultdict(list)
+        self.in_edges: dict[str, list[Edge]] = defaultdict(list)
+        for e in self.declared:
+            self.out_edges[e.source].append(e)
+            self.in_edges[e.target].append(e)
+        self.degree = {
+            tid: sum(1 for e in self.out_edges[tid] if e.target != tid)
+            + sum(1 for e in self.in_edges[tid] if e.source != tid)
+            for tid in self.tables
+        }
+
+    def q(self, identifier: str) -> str:
+        return quote(identifier, self.dialect)
+
+
+# --------------------------------------------------------------------------- #
+# Graph construction
+# --------------------------------------------------------------------------- #
+
+
+def declared_edges(schema: Schema) -> list[Edge]:
+    edges = []
+    for t in schema.tables:
+        for fk in t.foreign_keys:
+            edges.append(Edge(t.id, fk.ref_table, fk.columns, fk.ref_columns, "fk", fk.name))
+    return edges
+
+
+def inferred_edges(schema: Schema, declared: list[Edge]) -> list[Edge]:
+    """Find ``<thing>_id`` columns that point at an existing ``<thing>(s)`` table
+    but have no foreign key constraint."""
+    by_name: dict[str, list[Table]] = defaultdict(list)
+    for t in schema.tables:
+        by_name[t.name.lower()].append(t)
+
+    fk_cols = {(e.source, c) for e in declared for c in e.columns}
+    edges = []
+    for t in schema.tables:
+        for col in t.columns:
+            if (t.id, col.name) in fk_cols:
+                continue
+            if col.primary_key and len(t.primary_key) == 1:
+                continue
+            m = _ID_SUFFIX.match(col.name)
+            if not m:
+                continue
+            stem = re.sub(r"(?<!^)(?=[A-Z])", "_", m.group("stem")).lower()  # camelCase -> snake
+            target = None
+            for cand in _plural_candidates(stem):
+                matches = by_name.get(cand, [])
+                # prefer a table in the same schema
+                same = [x for x in matches if x.schema == t.schema]
+                pick = (same or matches or [None])[0]
+                if pick is not None and len(pick.primary_key) == 1:
+                    target = pick
+                    break
+            if target is None:
+                continue
+            edges.append(Edge(t.id, target.id, [col.name], list(target.primary_key), "inferred"))
+    return edges
+
+
+def connected_components(table_ids: Iterable[str], edges: Iterable[Edge]) -> list[list[str]]:
+    adj: dict[str, set[str]] = {tid: set() for tid in table_ids}
+    for e in edges:
+        if e.source in adj and e.target in adj:
+            adj[e.source].add(e.target)
+            adj[e.target].add(e.source)
+    seen: set[str] = set()
+    comps = []
+    for start in sorted(adj):
+        if start in seen:
+            continue
+        stack, comp = [start], []
+        seen.add(start)
+        while stack:
+            node = stack.pop()
+            comp.append(node)
+            for nxt in adj[node]:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        comps.append(sorted(comp))
+    comps.sort(key=lambda c: (-len(c), c[0]))
+    return comps
+
+
+def strongly_connected(table_ids: Iterable[str], edges: Iterable[Edge]) -> list[list[str]]:
+    """Tarjan's algorithm (iterative). Returns SCCs with more than one table,
+    i.e. groups of tables that reference each other in a cycle."""
+    adj: dict[str, list[str]] = {tid: [] for tid in table_ids}
+    for e in edges:
+        if e.source in adj and e.target in adj and e.source != e.target:
+            adj[e.source].append(e.target)
+
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    on_stack: set[str] = set()
+    stack: list[str] = []
+    result: list[list[str]] = []
+    counter = 0
+
+    for root in sorted(adj):
+        if root in index:
+            continue
+        work = [(root, iter(adj[root]))]
+        index[root] = low[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            node, it = work[-1]
+            advanced = False
+            for nxt in it:
+                if nxt not in index:
+                    index[nxt] = low[nxt] = counter
+                    counter += 1
+                    stack.append(nxt)
+                    on_stack.add(nxt)
+                    work.append((nxt, iter(adj[nxt])))
+                    advanced = True
+                    break
+                if nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+            if advanced:
+                continue
+            work.pop()
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+            if low[node] == index[node]:
+                comp = []
+                while True:
+                    w = stack.pop()
+                    on_stack.discard(w)
+                    comp.append(w)
+                    if w == node:
+                        break
+                if len(comp) > 1:
+                    result.append(sorted(comp))
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# Rules
+# --------------------------------------------------------------------------- #
+
+
+def rule_no_primary_key(ctx: Context) -> Iterable[Finding]:
+    for t in ctx.schema.tables:
+        if not t.primary_key:
+            yield Finding(
+                "no-primary-key", "high", t.id,
+                f"`{t.id}` has no primary key",
+                "Without a primary key rows can't be uniquely identified: duplicates "
+                "creep in, updates/deletes by row are unreliable, and logical "
+                "replication and many ORMs won't work on this table.",
+                f"ALTER TABLE {ctx.q(t.id)} ADD PRIMARY KEY (<column>);",
+                [t.id],
+            )
+
+
+def rule_orphan_table(ctx: Context) -> Iterable[Finding]:
+    inferred_by_table: dict[str, list[Edge]] = defaultdict(list)
+    for e in ctx.inferred:
+        inferred_by_table[e.source].append(e)
+        inferred_by_table[e.target].append(e)
+
+    for t in ctx.schema.tables:
+        if ctx.degree[t.id] != 0:
+            continue
+        hints = inferred_by_table.get(t.id, [])
+        if hints:
+            others = sorted({e.target if e.source == t.id else e.source for e in hints} - {t.id})
+            yield Finding(
+                "orphan-table", "low", t.id,
+                f"`{t.id}` has no declared relationships",
+                "No foreign key points to or from this table, but its columns suggest it "
+                f"is related to {', '.join(f'`{o}`' for o in others)}. Declaring those "
+                "foreign keys protects integrity and documents the model "
+                "(see the inferred-relation findings).",
+                None,
+                [t.id, *others],
+            )
+        elif t.row_count == 0 and t.activity:
+            yield Finding(
+                "orphan-table", "medium", t.id,
+                f"`{t.id}` is isolated and empty, but in use",
+                "Nothing references this table and it has no rows right now, but the "
+                f"database recorded {t.activity:,} reads/writes on it since statistics were "
+                "last reset. It is probably a transient table (queue, lock, reservation, "
+                "rate limit). Make sure that's intended and that it isn't missing a "
+                "relationship to the rows it refers to.",
+                None,
+                [t.id],
+            )
+        elif t.row_count == 0:
+            unused = (" and the database recorded no reads or writes on it since statistics "
+                      "were last reset" if t.activity == 0 else "")
+            yield Finding(
+                "orphan-table", "high", t.id,
+                f"`{t.id}` is isolated and empty",
+                "Nothing references this table, it references nothing, it has no rows"
+                + unused + ". It is very likely dead weight left over from an old feature or "
+                "migration. Search the code for it before dropping.",
+                f"-- after confirming no code uses it:\nDROP TABLE {ctx.q(t.id)};",
+                [t.id],
+            )
+        else:
+            rows = f" It holds ~{t.row_count:,} rows." if t.row_count else ""
+            yield Finding(
+                "orphan-table", "medium", t.id,
+                f"`{t.id}` is isolated",
+                "Nothing references this table and it references nothing." + rows + " "
+                "Check whether it is still used (logs, lookups, legacy imports). If it is, "
+                "document why it stands alone; if it isn't, archive and drop it.",
+                None,
+                [t.id],
+            )
+
+
+def _only_excludes_nulls(where: str, cols: list[str]) -> bool:
+    """True for predicates like ``(a IS NOT NULL)`` or ``a IS NOT NULL AND b IS NOT NULL``
+    on the given columns. Such a partial index still serves every lookup of a
+    non-null value, which is all a foreign key check or a join needs."""
+    norm = re.sub(r'[\s()"`\[\]]', "", where).lower()
+    wanted = {c.lower() + "isnotnull" for c in cols}
+    terms = norm.split("and")
+    return bool(terms) and all(term in wanted for term in terms)
+
+
+def _covered(cols: list[str], t: Table) -> bool:
+    """True when ``cols`` are the leading columns of the PK or of a b-tree index over
+    every non-null row. Other partial indexes skip rows, so they don't count."""
+    candidates = [t.primary_key] + [
+        ix.columns for ix in t.indexes
+        if ix.is_plain_btree and (ix.where is None or _only_excludes_nulls(ix.where, cols))
+    ]
+    n = len(cols)
+    return any(len(c) >= n and sorted(c[:n]) == sorted(cols) for c in candidates if c)
+
+
+# Below this many rows a missing FK index costs little today: report it as "low".
+SMALL_TABLE_ROWS = 1000
+
+
+def rule_fk_without_index(ctx: Context) -> Iterable[Finding]:
+    for e in ctx.declared:
+        t = ctx.tables.get(e.source)
+        if t is None or _covered(e.columns, t):
+            continue
+        cols = ", ".join(ctx.q(c) for c in e.columns)
+        ix_name = f"ix_{t.name}_{'_'.join(e.columns)}"[:63]
+        small = t.row_count is not None and t.row_count < SMALL_TABLE_ROWS
+        size_note = (f" `{t.id}` has only ~{t.row_count:,} rows today, so this is cheap to ignore "
+                     "until it grows." if small else "")
+        yield Finding(
+            "fk-without-index", "low" if small else "medium", t.id,
+            f"Foreign key `{t.id}({', '.join(e.columns)})` has no index",
+            (f"Joins from `{e.target}` to `{t.id}` and every DELETE/UPDATE on `{e.target}` "
+             f"must scan `{t.id}` to check the constraint."
+             if e.target != t.id else
+             f"Walking this self-reference (parents/children) and every DELETE/UPDATE on "
+             f"`{t.id}` must scan the whole table to check the constraint.")
+            + " An index on the FK column(s) usually fixes slow joins and lock contention." + size_note,
+            f"CREATE INDEX {ctx.q(ix_name)} ON {ctx.q(t.id)} ({cols});",
+            [t.id, e.target],
+        )
+
+
+def rule_inferred_relation(ctx: Context) -> Iterable[Finding]:
+    for e in ctx.inferred:
+        col = e.columns[0]
+        fk_name = f"fk_{ctx.tables[e.source].name}_{col}"[:63]
+        yield Finding(
+            "inferred-relation", "medium", e.source,
+            f"`{e.source}.{col}` looks like a foreign key to `{e.target}` but isn't declared",
+            "The column name matches the referenced table, but there is no constraint. "
+            "Orphaned rows can accumulate silently, and tools (and people) can't see the "
+            "relationship. Clean invalid values first, then add the constraint and an index.",
+            f"ALTER TABLE {ctx.q(e.source)} ADD CONSTRAINT {ctx.q(fk_name)}\n"
+            f"  FOREIGN KEY ({ctx.q(col)}) REFERENCES {ctx.q(e.target)} ({ctx.q(e.ref_columns[0])});",
+            [e.source, e.target],
+        )
+
+
+def rule_fk_type_mismatch(ctx: Context) -> Iterable[Finding]:
+    for e in ctx.declared:
+        src, dst = ctx.tables.get(e.source), ctx.tables.get(e.target)
+        if src is None or dst is None:
+            continue
+        for c, rc in zip(e.columns, e.ref_columns):
+            a, b = src.column(c), dst.column(rc)
+            if not (a and b):
+                continue
+            norm = _sqlite_affinity if ctx.dialect == "sqlite" else _norm_type
+            if norm(a.type) != norm(b.type):
+                yield Finding(
+                    "fk-type-mismatch", "medium", src.id,
+                    f"`{src.id}.{c}` ({a.type}) references `{dst.id}.{rc}` ({b.type})",
+                    "Columns on both sides of a relationship should have the same type. "
+                    "Mismatches force implicit casts on joins (which can prevent index use) "
+                    "and can overflow, e.g. an INTEGER pointing at a BIGINT id, or a "
+                    "VARCHAR holding numeric ids.",
+                    (f"ALTER TABLE {ctx.q(src.id)} MODIFY COLUMN {ctx.q(c)} {b.type};"
+                     if _is_mysql(ctx.dialect) else
+                     f"ALTER TABLE {ctx.q(src.id)} ALTER COLUMN {ctx.q(c)} TYPE {b.type};"),
+                    [src.id, dst.id],
+                )
+
+
+def rule_redundant_index(ctx: Context) -> Iterable[Finding]:
+    """An index is redundant when another b-tree index on the same rows has the same
+    columns or starts with them. Partial indexes are only compared with indexes that
+    have the exact same predicate, and indexes with INCLUDE columns or a different
+    access method (GIN, GiST...) are never flagged: they serve other queries."""
+    for t in ctx.schema.tables:
+        idx = [(ix.name or "?", ix.columns, ix.unique, ix.where) for ix in t.indexes
+               if ix.is_plain_btree and not ix.include]
+        if t.primary_key:
+            idx.append(("PRIMARY KEY", t.primary_key, True, None))
+        reported: set[int] = set()
+        for i, (name_a, cols_a, uniq_a, where_a) in enumerate(idx):
+            if name_a == "PRIMARY KEY":
+                continue
+            for j, (name_b, cols_b, uniq_b, where_b) in enumerate(idx):
+                if i == j or j in reported:  # never justify a drop with an index we drop too
+                    continue
+                if where_a != where_b:
+                    continue
+                same = cols_a == cols_b
+                prefix = len(cols_a) < len(cols_b) and cols_b[: len(cols_a)] == cols_a
+                # For exact duplicates keep the unique one / the primary key / the first one.
+                keep_b = uniq_b and not uniq_a or name_b == "PRIMARY KEY" or (uniq_a == uniq_b and j < i)
+                # A unique index enforces something a longer index doesn't: keep it.
+                if (same and keep_b) or (prefix and not uniq_a):
+                    reason = "duplicates" if same else "is a left prefix of"
+                    yield Finding(
+                        "redundant-index", "low", t.id,
+                        f"Index `{name_a}` on `{t.id}` is redundant",
+                        f"`{name_a}` ({', '.join(cols_a)}) {reason} `{name_b}` "
+                        f"({', '.join(cols_b)}). The other index already serves the same "
+                        "lookups; this one only costs disk space and slows down writes.",
+                        (f"DROP INDEX {ctx.q(name_a)} ON {ctx.q(t.id)};"
+                         if _is_mysql(ctx.dialect) or ctx.dialect == "mssql" else
+                         f"DROP INDEX {ctx.q(name_a if not t.schema else t.schema + '.' + name_a)};"),
+                        [t.id],
+                    )
+                    reported.add(i)
+                    break
+
+
+def rule_circular_dependency(ctx: Context) -> Iterable[Finding]:
+    for comp in strongly_connected(ctx.tables, ctx.declared):
+        yield Finding(
+            "circular-dependency", "low", comp[0],
+            f"Circular references between {len(comp)} tables",
+            f"{', '.join(f'`{c}`' for c in comp)} reference each other in a cycle. "
+            "Inserting, deleting, truncating and restoring them requires deferred "
+            "constraints or nullable FKs. Make sure the cycle is intentional.",
+            None,
+            comp,
+        )
+
+
+def rule_isolated_cluster(ctx: Context) -> Iterable[Finding]:
+    comps = [c for c in connected_components(ctx.tables, ctx.declared) if len(c) > 1]
+    if len(comps) < 2:
+        return
+    for comp in comps[1:]:
+        yield Finding(
+            "isolated-cluster", "info", comp[0],
+            f"Island of {len(comp)} tables disconnected from the main model",
+            f"{', '.join(f'`{c}`' for c in comp)} only relate to each other. This can be a "
+            "separate bounded context (fine, maybe worth its own schema) or a feature "
+            "that lost its link to the core model.",
+            None,
+            comp,
+        )
+
+
+def rule_hub_table(ctx: Context) -> Iterable[Finding]:
+    for tid, deg in sorted(ctx.degree.items(), key=lambda x: -x[1]):
+        if deg < HUB_MIN_DEGREE:
+            break
+        yield Finding(
+            "hub-table", "info", tid,
+            f"`{tid}` is a hub with {deg} relationships",
+            "Many tables depend on this one. Changes to it, locks on it and its "
+            "performance ripple across the whole database; keep it lean and well indexed.",
+            None,
+            [tid],
+        )
+
+
+def rule_wide_table(ctx: Context) -> Iterable[Finding]:
+    for t in ctx.schema.tables:
+        if len(t.columns) > WIDE_TABLE_COLUMNS:
+            yield Finding(
+                "wide-table", "low", t.id,
+                f"`{t.id}` has {len(t.columns)} columns",
+                "Very wide tables make every row (and every cache page) heavier. Consider "
+                "moving rarely used or optional columns into a 1:1 side table.",
+                None,
+                [t.id],
+            )
+
+
+def rule_empty_table(ctx: Context) -> Iterable[Finding]:
+    for t in ctx.schema.tables:
+        if t.row_count == 0 and ctx.degree[t.id] > 0 and not t.activity:
+            yield Finding(
+                "empty-table", "info", t.id,
+                f"`{t.id}` is empty",
+                "The table has relationships but no rows (or the database hasn't "
+                "collected statistics yet). Check whether the feature behind it is still alive.",
+                None,
+                [t.id],
+            )
+
+
+Rule = Callable[[Context], Iterable[Finding]]
+
+RULES: list[Rule] = [
+    rule_no_primary_key,
+    rule_orphan_table,
+    rule_fk_without_index,
+    rule_inferred_relation,
+    rule_fk_type_mismatch,
+    rule_redundant_index,
+    rule_circular_dependency,
+    rule_isolated_cluster,
+    rule_hub_table,
+    rule_wide_table,
+    rule_empty_table,
+]
+
+
+def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[str] = ()) -> Report:
+    """Build the relationship graph and run every rule."""
+    declared = declared_edges(schema)
+    # Drop FKs pointing outside the analyzed set (e.g. excluded tables or other schemas).
+    known = {t.id for t in schema.tables}
+    declared = [e for e in declared if e.target in known]
+    edges = declared + inferred_edges(schema, declared)
+
+    ctx = Context(schema, edges)
+    ignored = set(ignore)
+    findings: list[Finding] = []
+    for rule in rules or RULES:
+        findings.extend(f for f in rule(ctx) if f.rule not in ignored)
+
+    if schema.dialect == "sqlite":
+        for f in findings:
+            if f.suggestion and re.search(r"ADD PRIMARY KEY|ADD CONSTRAINT|ALTER COLUMN", f.suggestion):
+                f.suggestion = "-- SQLite: apply by recreating the table (sqlite.org/lang_altertable.html)\n" + f.suggestion
+
+    order = {s: i for i, s in enumerate(SEVERITIES)}
+    findings.sort(key=lambda f: (order[f.severity], f.rule, f.table or ""))
+    return Report(
+        schema=schema,
+        edges=edges,
+        findings=findings,
+        components=connected_components(ctx.tables, ctx.declared),
+        degree=ctx.degree,
+    )
