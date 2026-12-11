@@ -38,7 +38,7 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 
 - 🕸️ **Grafo interativo**: zoom, busca, filtros e vários layouts. Clique numa tabela para ver colunas, índices, relações e problemas.
 - 📏 **Tamanho em disco**: tamanho das tabelas e dos índices nos detalhes, nós dimensionados pelo tamanho em disco se quiser, e problemas que dizem quanto espaço a correção libera.
-- 🔍 **14 regras de análise** focadas em performance e integridade ([lista completa](#o-que-o-dbsight-verifica)).
+- 🔍 **15 regras de análise** focadas em performance e integridade ([lista completa](#o-que-o-dbsight-verifica)).
 - 🪟 **Views e materialized views** como nós próprios, ligadas às tabelas e views que leem (pelo catálogo do banco, nunca no chute), com a definição SQL nos detalhes.
 - 🧠 **Relações inferidas**: encontra colunas `<coisa>_id` que apontam para uma tabela `<coisas>` sem FK, e desenha como linha tracejada.
 - 📄 **Um único arquivo HTML autocontido**: funciona offline, sem servidor, fácil de anexar num ticket ou PR.
@@ -249,6 +249,7 @@ O que dá para fazer nele:
 | `circular-dependency` | 🟡 baixa | Tabelas que se referenciam em ciclo; insert, delete e restore exigem cuidado. | — |
 | `unread-table` | 🟡 baixa / 🔵 info | PostgreSQL: tabela nunca lida desde o último reset das estatísticas. **Baixa** se tem linhas que ninguém lê nem escreve, **info** se só recebe escritas (o esperado para logs de auditoria e outboxes). Mesmo mínimo de 7 dias. Informa o tamanho da tabela. | — |
 | `unread-materialized-view` | 🔵 info | PostgreSQL: materialized view nunca lida desde o último reset das estatísticas, enquanto cada refresh continua recalculando ela. Ignorada quando outra view a lê. Mesmo mínimo de 7 dias. Informa o tamanho. | `DROP MATERIALIZED VIEW`, depois de conferir |
+| `matview-without-unique-index` | 🟡 baixa | PostgreSQL: materialized view sem índice único sobre colunas simples cobrindo todas as linhas. `REFRESH MATERIALIZED VIEW CONCURRENTLY` é impossível, então todo refresh toma um lock `ACCESS EXCLUSIVE` e bloqueia leituras. Índices parciais e de expressão não contam. | `CREATE UNIQUE INDEX` |
 | `wide-table` | 🟡 baixa | Mais de 40 colunas. Linhas e páginas de cache mais pesadas. | Separar numa tabela 1:1 |
 | `isolated-cluster` | 🔵 info | Grupo de tabelas ligadas entre si mas não ao modelo principal. | — |
 | `hub-table` | 🔵 info | Tabela com 8+ relações. A performance e os locks dela afetam tudo. | — |

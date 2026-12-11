@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `matview-without-unique-index` rule: materialized views without a plain, non-partial unique index can't
+  use `REFRESH MATERIALIZED VIEW CONCURRENTLY`, so every refresh blocks readers with an `ACCESS EXCLUSIVE` lock.
 - Live demo on GitHub Pages (https://ldevm.github.io/dbsight/), rebuilt on every release by `.github/workflows/pages.yml`.
 
 ## [0.2.0] - 2026-12-11
