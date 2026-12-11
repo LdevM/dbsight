@@ -9,7 +9,7 @@ in one interactive page generated from a single command.
 
 [![CI](https://github.com/LdevM/dbgraph/actions/workflows/ci.yml/badge.svg)](https://github.com/LdevM/dbgraph/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Python](https://img.shields.io/badge/python-3.9%2B-blue)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Databases](https://img.shields.io/badge/tested%20on-PostgreSQL%20%C2%B7%20MySQL%20%C2%B7%20SQLite-success)
 
 [Português](README.pt-BR.md) · [Quick start](#quick-start) · [What it checks](#what-dbgraph-checks) · [Contributing](CONTRIBUTING.md)

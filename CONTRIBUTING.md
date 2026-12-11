@@ -17,7 +17,7 @@ open an issue first so we can agree on the approach before you invest time.
 
 ## Development setup
 
-Requirements: Python 3.9+ and git. No database server is needed for most work:
+Requirements: Python 3.10+ and git. No database server is needed for most work:
 the test suite uses SQLite.
 
 ```bash
@@ -140,7 +140,7 @@ we ask is the same as for any contribution, with a little extra care:
 ## Pull requests
 
 - One topic per PR; small PRs get reviewed faster.
-- `pytest` and `ruff check src tests` must pass (CI runs both, on Python 3.9 to 3.13).
+- `pytest` and `ruff check src tests` must pass (CI runs both, on Python 3.10 to 3.14).
 - Add or update tests for behavior changes.
 - For UI changes, attach a screenshot or a short GIF.
 - Write commit messages in the imperative ("Add unused-index rule"), in English or Portuguese.

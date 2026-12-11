@@ -445,7 +445,7 @@ def rule_fk_type_mismatch(ctx: Context) -> Iterable[Finding]:
         src, dst = ctx.tables.get(e.source), ctx.tables.get(e.target)
         if src is None or dst is None:
             continue
-        for c, rc in zip(e.columns, e.ref_columns):
+        for c, rc in zip(e.columns, e.ref_columns, strict=True):
             a, b = src.column(c), dst.column(rc)
             if not (a and b):
                 continue

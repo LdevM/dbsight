@@ -9,7 +9,7 @@ description = "See your whole database as a graph: relationships, orphan tables,
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{ name = "dbgraph contributors" }]
 keywords = ["database", "schema", "erd", "graph", "postgresql", "mysql", "sqlite", "optimization", "visualization"]
 classifiers = [
@@ -48,7 +48,7 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 120
-target-version = "py39"
+target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
