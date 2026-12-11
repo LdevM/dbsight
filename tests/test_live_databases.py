@@ -226,6 +226,9 @@ def test_live_views(dialect):
         alone = introspect(url, schemas=["reporting"])
         assert [v.id for v in alone.views] == ["reporting.v_emails"]
         assert not [e for e in analyze(alone).edges if e.kind == "view"]
+        # views of other schemas on the search_path (Supabase puts "extensions" there) stay out
+        on_path = introspect(url + ("&" if "?" in url else "?") + "options=-csearch_path%3Dpublic,reporting")
+        assert "v_emails" not in {v.name for v in on_path.views}
     else:
         assert not any(v.materialized for v in views.values())
 

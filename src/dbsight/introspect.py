@@ -191,7 +191,9 @@ def _reflect_views(insp, conn, text, query_schema, qualifier, default_schema, ex
 
     def names(method: str) -> list[str]:
         try:
-            found = getattr(insp, method)(schema=query_schema)
+            # Name the schema: without one, PostgreSQL lists every view on the search_path
+            # (Supabase's includes "extensions", whose views would pass for public ones).
+            found = getattr(insp, method)(schema=query_schema or default_schema)
         except NotImplementedError:  # only PostgreSQL has materialized views
             return []
         return [n for n in sorted(found) if not _excluded(n, exclude)]
