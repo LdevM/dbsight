@@ -9,6 +9,9 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Live demo on GitHub Pages (https://ldevm.github.io/dbsight/), rebuilt on every release by `.github/workflows/pages.yml`.
+- PostgreSQL 16+: collect `last_idx_scan` / `last_seq_scan`. Table details show when a table was last read
+  and when an index was last scanned, and `unused-index` / `unread-table` say how long ago that was.
+  Older servers and old snapshots keep working (`Index.last_scan` / `Table.last_read` are optional).
 
 ## [0.2.0] - 2026-12-11
 

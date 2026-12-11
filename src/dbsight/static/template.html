@@ -223,6 +223,13 @@ details.ignored .item { opacity: .6; }
   const md = (s) => esc(s).replace(/`([^`]+)`/g, '<code class="inline">$1</code>');
   const fmtBytes = (n) => { if (n == null) return "–"; let v = n, i = 0; const u = ["bytes", "kB", "MB", "GB", "TB"]; while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; } return i ? v.toFixed(1).replace(/\.0$/, "") + " " + u[i] : n + " bytes"; };
   const fmt = (n) => n == null ? "–" : n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M" : n >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
+  const lastUsed = (ts) => {
+    if (!ts) return "";
+    const when = new Date(ts);
+    if (isNaN(when)) return "";
+    const days = Math.round((Date.now() - when.getTime()) / 86400000);
+    return days <= 0 ? "last used today" : `last used ${days} day${days === 1 ? "" : "s"} ago`;
+  };
 
   // Tables and views share the graph, the sidebar list and the details panel.
   const VIEWS = DATA.views || [];
@@ -421,7 +428,7 @@ details.ignored .item { opacity: .6; }
       <button class="close" title="Close (Esc)">×</button>
       <header>
         <div class="name">${esc(t.id)}</div>
-        <div class="sub"><span>${t.columns.length} columns</span><span>${t.row_count != null ? fmt(t.row_count) + " rows" : "rows: n/a"}</span><span>${t.degree} relations</span>${t.total_bytes != null ? `<span title="${t.index_bytes != null ? `Data ${fmtBytes(t.total_bytes - t.index_bytes)} · indexes ${fmtBytes(t.index_bytes)}` : "Data + indexes"}">${fmtBytes(t.total_bytes)} on disk</span>` : ""}${t.reads != null ? `<span title="Since the database statistics were last reset">${fmt(t.reads)} reads · ${fmt(t.activity - t.reads)} rows written</span>` : t.activity != null ? `<span title="Reads + writes since the database statistics were last reset">${fmt(t.activity)} reads/writes</span>` : ""}</div>
+        <div class="sub"><span>${t.columns.length} columns</span><span>${t.row_count != null ? fmt(t.row_count) + " rows" : "rows: n/a"}</span><span>${t.degree} relations</span>${t.total_bytes != null ? `<span title="${t.index_bytes != null ? `Data ${fmtBytes(t.total_bytes - t.index_bytes)} · indexes ${fmtBytes(t.index_bytes)}` : "Data + indexes"}">${fmtBytes(t.total_bytes)} on disk</span>` : ""}${t.reads != null ? `<span title="Since the database statistics were last reset">${fmt(t.reads)} reads · ${fmt(t.activity - t.reads)} rows written</span>` : t.activity != null ? `<span title="Reads + writes since the database statistics were last reset">${fmt(t.activity)} reads/writes</span>` : ""}${t.last_read ? `<span title="Last time the table was read (PostgreSQL 16+)">${esc(lastUsed(t.last_read))}</span>` : ""}</div>
         ${t.comment ? `<div class="sub">${esc(t.comment)}</div>` : ""}
       </header>
       <div class="body">
@@ -450,7 +457,7 @@ details.ignored .item { opacity: .6; }
     if (!vs.length) return "";
     return `<h3>Read by views (${vs.length})</h3>` + vs.map((v) => `<div class="rel" data-goto="${esc(v)}"><span class="tn mono">${esc(v)}</span><span class="via">${esc(kindOf(v))}</span></div>`).join("");
   }
-  const indexRow = (ix) => `<div class="rel"><span class="mono">${esc(ix.name || "(unnamed)")}${ix.unique ? ' <span class="badge pk">UNIQUE</span>' : ""}</span><span class="via">${esc(ix.columns.join(", "))}${ix.scans != null ? ` · <span title="Index scans since the database statistics were last reset">${fmt(ix.scans)} scans</span>` : ""}${ix.size_bytes != null ? ` · <span title="Size on disk">${fmtBytes(ix.size_bytes)}</span>` : ""}</span></div>`;
+  const indexRow = (ix) => `<div class="rel"><span class="mono">${esc(ix.name || "(unnamed)")}${ix.unique ? ' <span class="badge pk">UNIQUE</span>' : ""}</span><span class="via">${esc(ix.columns.join(", "))}${ix.scans != null ? ` · <span title="Index scans since the database statistics were last reset">${fmt(ix.scans)} scans</span>` : ""}${ix.last_scan ? ` · <span title="Last time the index was scanned (PostgreSQL 16+)">${esc(lastUsed(ix.last_scan))}</span>` : ""}${ix.size_bytes != null ? ` · <span title="Size on disk">${fmtBytes(ix.size_bytes)}</span>` : ""}</span></div>`;
 
   function renderViewDetails(v) {
     const fs = findingsByTable.get(v.id) || [];

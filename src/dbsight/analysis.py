@@ -17,6 +17,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 
 from .model import Index, Schema, Table, View
 
@@ -615,6 +616,22 @@ def _stats_window(ctx: Context) -> str | None:
     return f"in the {days:,.0f} days since statistics were last reset"
 
 
+def _last_used(ts: str | None) -> str:
+    """', last used N days ago' when a scan timestamp is known (PostgreSQL 16+)."""
+    if not ts:
+        return ""
+    try:
+        when = datetime.fromisoformat(ts)
+    except (TypeError, ValueError):
+        return ""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    days = round((datetime.now(timezone.utc) - when).total_seconds() / 86400)
+    if days <= 0:
+        return ", last used today"
+    return f", last used {days} day{'s' if days != 1 else ''} ago"
+
+
 def rule_unused_index(ctx: Context) -> Iterable[Finding]:
     """Indexes the database never scanned (PostgreSQL ``pg_stat_user_indexes``).
     Indexes that back a constraint carry no scan count, so they never show up here;
@@ -634,11 +651,12 @@ def rule_unused_index(ctx: Context) -> Iterable[Finding]:
                    for fk in t.foreign_keys):
                 continue  # dropping it would trade this finding for fk-without-index
             rows = f" on ~{t.row_count:,} rows" if t.row_count else ""
+            last = _last_used(ix.last_scan or t.last_read)
             yield Finding(
                 "unused-index", "low", t.id,
                 f"Index `{ix.name}` on `{t.id}` was never used",
                 f"The database recorded no scans of `{ix.name}` ({', '.join(ix.columns)}) "
-                f"{window}, while `{t.id}` was read {t.reads:,} times. Every write still "
+                f"{window}, while `{t.id}` was read {t.reads:,} times{last}. Every write still "
                 f"has to maintain it{rows}. Before dropping it, check read replicas (their "
                 "usage isn't counted here) and rare jobs such as month-end reports."
                 + _frees(t, ix.name),
@@ -659,12 +677,13 @@ def rule_unread_table(ctx: Context) -> Iterable[Finding]:
             continue
         writes = t.activity - t.reads
         size = f" It takes {human_bytes(t.total_bytes)} on disk." if t.total_bytes else ""
+        last = _last_used(t.last_read)
         if writes > 0:
             yield Finding(
                 "unread-table", "info", t.id,
                 f"`{t.id}` is written but never read",
                 f"The database recorded {writes:,} rows written to `{t.id}` but no reads "
-                f"{window}. That's expected for audit logs, outboxes and archives; "
+                f"{window}{last}. That's expected for audit logs, outboxes and archives; "
                 "otherwise something keeps producing data that no feature uses anymore."
                 + size,
                 None,
@@ -675,7 +694,7 @@ def rule_unread_table(ctx: Context) -> Iterable[Finding]:
                 "unread-table", "low", t.id,
                 f"`{t.id}` holds data but was never read or written",
                 f"`{t.id}` has ~{t.row_count:,} rows and the database recorded no reads "
-                f"or writes on it {window}. It may be left over from an old feature: "
+                f"or writes on it {window}{last}. It may be left over from an old feature: "
                 "search the code for it, then archive and drop it." + size,
                 None,
                 [t.id],

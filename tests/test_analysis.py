@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 from conftest import rules_for
 
 from dbsight.analysis import Edge, analyze, connected_components, strongly_connected
@@ -315,6 +317,42 @@ def test_usage_stats_roundtrip():
     t = _used(tbl("t", indexes=[Index("ix", ["id"], scans=4)]), reads=3, writes=2)
     back = Schema.from_dict(Schema(tables=[t], stats_days=12.5).to_dict())
     assert back.stats_days == 12.5 and back.tables[0].reads == 3 and back.tables[0].indexes[0].scans == 4
+
+
+def _ago(days):
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
+def test_findings_mention_when_something_was_last_used():
+    ix = Index("ix_orders_status", ["status"], scans=0, last_scan=_ago(94))
+    t = _used(tbl("orders", cols=("id", "status"), indexes=[ix]), reads=900)
+    [f] = _findings(Schema(tables=[t], dialect="postgresql", stats_days=40), "unused-index")
+    assert "last used 94 days ago" in f.detail
+
+    ix.last_scan = None
+    t.last_read = _ago(3)
+    [f] = _findings(Schema(tables=[t], dialect="postgresql", stats_days=40), "unused-index")
+    assert "last used 3 days ago" in f.detail
+
+    events = _used(tbl("events", rows=5_000), 0, 1_200)
+    events.last_read = _ago(94)
+    [f] = _findings(Schema(tables=[events], dialect="postgresql", stats_days=30), "unread-table")
+    assert "last used 94 days ago" in f.detail
+
+    # No timestamps: the findings keep their old wording (older PostgreSQL, MySQL, SQLite).
+    events.last_read = None
+    [f] = _findings(Schema(tables=[events], dialect="postgresql", stats_days=30), "unread-table")
+    assert "last used" not in f.detail
+
+
+def test_last_use_timestamps_roundtrip_and_old_snapshots():
+    t = _used(tbl("t", indexes=[Index("ix", ["id"], last_scan="2026-01-02T03:04:05+00:00")]), reads=3)
+    t.last_read = "2026-01-01T03:04:05+00:00"
+    back = Schema.from_dict(Schema(tables=[t]).to_dict())
+    assert back.tables[0].last_read == "2026-01-01T03:04:05+00:00"
+    assert back.tables[0].indexes[0].last_scan == "2026-01-02T03:04:05+00:00"
+    old = Schema.from_dict({"tables": [{"name": "t", "indexes": [{"name": "ix", "columns": ["id"]}]}]})
+    assert old.tables[0].last_read is None and old.tables[0].indexes[0].last_scan is None
 
 
 # ----------------------------------------------------------------- sizes on disk
