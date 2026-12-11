@@ -3,6 +3,7 @@
     dbsight html     URL   -> interactive HTML graph
     dbsight report   URL   -> findings in the terminal / Markdown / JSON (CI friendly)
     dbsight export   URL   -> Mermaid, Graphviz DOT, JSON report or schema snapshot
+    dbsight diff OLD NEW   -> what changed between two schemas, and which findings it brought
     dbsight demo           -> try it on a bundled sample database
 """
 
@@ -19,9 +20,20 @@ from pathlib import Path
 
 from . import __version__
 from .analysis import RULES, SEVERITIES, analyze
+from .diff import STATS_RULES, diff, exclude_tables
 from .introspect import IntrospectionError, introspect
 from .model import Schema
-from .render import to_dot, to_html, to_json, to_markdown, to_mermaid, to_text
+from .render import (
+    to_diff_json,
+    to_diff_markdown,
+    to_diff_text,
+    to_dot,
+    to_html,
+    to_json,
+    to_markdown,
+    to_mermaid,
+    to_text,
+)
 
 RULE_NAMES = sorted({r.__name__.removeprefix("rule_").replace("_", "-") for r in RULES})
 
@@ -75,7 +87,7 @@ def _open(path: Path) -> None:
         pass
 
 
-def _common(p: argparse.ArgumentParser, url: bool = True) -> None:
+def _common(p: argparse.ArgumentParser, url: bool = True, stats: bool = True) -> None:
     if url:
         p.add_argument("url", nargs="?", help="SQLAlchemy URL, SQLite file or dbsight JSON snapshot "
                        "(default: $DATABASE_URL)")
@@ -85,7 +97,20 @@ def _common(p: argparse.ArgumentParser, url: bool = True) -> None:
                    help="skip tables matching a glob, e.g. -x 'django_*' (repeatable)")
     p.add_argument("--ignore", action="append", metavar="RULE", choices=RULE_NAMES,
                    help="don't report this rule (repeatable): " + ", ".join(RULE_NAMES))
-    p.add_argument("--no-stats", action="store_true", help="don't collect row counts, usage counters or sizes on disk")
+    if stats:
+        p.add_argument("--no-stats", action="store_true",
+                       help="don't collect row counts, usage counters or sizes on disk")
+
+
+def _color(output: str | None) -> bool:
+    return output in (None, "-") and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def _fails(findings, fail_on: str | None) -> bool:
+    if not fail_on:
+        return False
+    threshold = SEVERITIES.index(fail_on)
+    return any(SEVERITIES.index(f.severity) <= threshold for f in findings)
 
 
 def cmd_html(args) -> int:
@@ -107,15 +132,9 @@ def cmd_report(args) -> int:
     elif args.format == "json":
         text = to_json(report)
     else:
-        use_color = args.output in (None, "-") and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
-        text = to_text(report, color=use_color, verbose=args.verbose)
+        text = to_text(report, color=_color(args.output), verbose=args.verbose)
     _write(text, args.output)
-
-    if args.fail_on:
-        threshold = SEVERITIES.index(args.fail_on)
-        if any(SEVERITIES.index(f.severity) <= threshold for f in report.findings):
-            return 1
-    return 0
+    return 1 if _fails(report.findings, args.fail_on) else 0
 
 
 def cmd_export(args) -> int:
@@ -132,6 +151,30 @@ def cmd_export(args) -> int:
             text = to_json(report)
     _write(text, args.output)
     return 0
+
+
+def _label(source: str | None, schema: Schema) -> str:
+    """How a side is named in the diff. Never the URL: it may end up in a PR comment."""
+    if source and "://" not in source:
+        return Path(source).name
+    return f"{schema.dialect}:{schema.database or 'database'}"
+
+
+def cmd_diff(args) -> int:
+    args.no_stats = not args.with_stats
+    exclude = args.exclude or []
+    old = exclude_tables(load_schema(args.old, args), exclude)
+    new = exclude_tables(load_schema(args.new, args), exclude)
+    result = diff(old, new, ignore=args.ignore or [], with_stats=args.with_stats,
+                  old_label=_label(args.old, old), new_label=_label(args.new or os.environ.get("DATABASE_URL"), new))
+    if args.format == "markdown":
+        text = to_diff_markdown(result)
+    elif args.format == "json":
+        text = to_diff_json(result)
+    else:
+        text = to_diff_text(result, color=_color(args.output), verbose=args.verbose)
+    _write(text, args.output)
+    return 1 if _fails(result.new_findings, args.fail_on) else 0
 
 
 def cmd_demo(args) -> int:
@@ -155,7 +198,8 @@ def build_parser() -> argparse.ArgumentParser:
                "  dbsight html postgresql://user:pass@localhost/shop --open\n"
                "  dbsight report mysql+pymysql://root@localhost/shop -v\n"
                "  dbsight report $DATABASE_URL --fail-on high      # in CI\n"
-               "  dbsight export app.db -f mermaid -o schema.md",
+               "  dbsight export app.db -f mermaid -o schema.md\n"
+               "  dbsight diff schema.json $DATABASE_URL -f markdown --fail-on high",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("-V", "--version", action="version", version=f"dbsight {__version__}")
@@ -186,6 +230,25 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--no-inferred", action="store_true", help="leave inferred relations out")
     e.add_argument("--no-columns", action="store_true", help="mermaid: tables only, no columns")
     e.set_defaults(func=cmd_export)
+
+    df = sub.add_parser("diff", help="compare two schemas: changes plus new and resolved findings",
+                        description="Compare two schemas (snapshot JSON, database URL or SQLite file, in "
+                        "any combination): tables, columns, primary keys, foreign keys and indexes "
+                        "added, removed or changed, plus the findings the change introduced or resolved.")
+    df.add_argument("old", help="the schema before: snapshot (dbsight export -f schema), URL or SQLite file")
+    df.add_argument("new", nargs="?", help="the schema after (default: $DATABASE_URL)")
+    _common(df, url=False, stats=False)
+    df.add_argument("-f", "--format", choices=["text", "markdown", "json"], default="text")
+    df.add_argument("-o", "--output", help="write to a file instead of stdout")
+    df.add_argument("-v", "--verbose", action="store_true", help="explain each new finding and show the SQL fix")
+    df.add_argument("--fail-on", choices=SEVERITIES, metavar="SEVERITY",
+                    help="exit with status 1 if the change introduces a finding at this severity or worse "
+                         "(findings that were already there don't count)")
+    df.add_argument("--with-stats", action="store_true",
+                    help="also compare findings that depend on row counts and usage counters "
+                         f"({', '.join(STATS_RULES)}); off by default because they follow traffic, "
+                         "not migrations")
+    df.set_defaults(func=cmd_diff)
 
     d = sub.add_parser("demo", help="open the graph of a bundled sample database")
     d.add_argument("-o", "--output", default="dbsight-demo.html")

@@ -5,12 +5,17 @@ from __future__ import annotations
 
 import json
 import re
+from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timezone
 from importlib import resources
+from typing import TYPE_CHECKING
 
 from . import REPO_URL, __version__
-from .analysis import SEVERITIES, Report
+from .analysis import SEVERITIES, Finding, Report
+
+if TYPE_CHECKING:
+    from .diff import Change, SchemaDiff
 
 VENDOR_FILES = ["cytoscape.min.js", "layout-base.js", "cose-base.js", "cytoscape-fcose.js"]
 
@@ -210,3 +215,133 @@ def to_text(report: Report, color: bool = False, verbose: bool = False) -> str:
                     lines.append(f"         {st(sql_line, '32')}")
             lines.append("")
     return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- #
+# Diffs
+# --------------------------------------------------------------------------- #
+
+_MARK = {"added": "+", "removed": "-", "changed": "~"}
+_MARK_COLOR = {"added": "32", "removed": "31", "changed": "33"}
+_MD_MARK = {"added": "➕", "removed": "➖", "changed": "✏️"}
+
+
+def _by_table(changes: list[Change]) -> dict[str, list[Change]]:
+    grouped: dict[str, list[Change]] = defaultdict(list)
+    for c in changes:
+        grouped[c.table].append(c)
+    return grouped
+
+
+def _change_line(c: Change) -> str:
+    """``column `email` TEXT NOT NULL``, ``index `ix_a` (a)`` ..."""
+    name = f" `{c.name}`" if c.name and c.object in ("column", "foreign key", "index") else ""
+    return f"{c.object}{name}" + (f": {c.detail}" if c.kind == "changed" else f" {c.detail}")
+
+
+def _diff_counts(d: SchemaDiff) -> str:
+    s = d.summary()
+    tables = s["tables_added"] + s["tables_removed"] + s["tables_changed"]
+    return (f"{tables} {'table' if tables == 1 else 'tables'}: {s['tables_added']} added · "
+            f"{s['tables_removed']} removed · {s['tables_changed']} changed "
+            f"({s['changes']} {'change' if s['changes'] == 1 else 'changes'})")
+
+
+def to_diff_text(d: SchemaDiff, color: bool = False, verbose: bool = False) -> str:
+    st = _Style(color)
+    def tick(t):
+        return re.sub(r"`([^`]+)`", lambda m: st(m.group(1), "1"), t)
+    lines = [st(f"dbsight diff · {d.old_label} → {d.new_label}", "1"), ""]
+    lines += [f"  note: {n}" for n in d.notes]
+    if not d.changes:
+        lines.append(st("  No schema changes.", "32"))
+    else:
+        lines += [f"  {_diff_counts(d)}", ""]
+        for tid, cs in _by_table(d.changes).items():
+            table_change = next((c for c in cs if c.object == "table"), None)
+            if table_change:
+                k = table_change.kind
+                lines.append(f"  {st(_MARK[k], _MARK_COLOR[k])} table {st(tid, '1')} ({table_change.detail})")
+                continue
+            lines.append(f"  {st('~', _MARK_COLOR['changed'])} table {st(tid, '1')}")
+            for c in cs:
+                lines.append(f"      {st(_MARK[c.kind], _MARK_COLOR[c.kind])} {tick(_change_line(c))}")
+    lines.append("")
+
+    def findings(title: str, fs: list[Finding], show_fix: bool) -> None:
+        if not fs:
+            return
+        lines.append(f"  {title} ({len(fs)}):")
+        for f in fs:
+            tag = st(f"{f.severity.upper():<6}", _SEV_COLOR[f.severity])
+            lines.append(f"    {tag} {tick(f.title)}  {st(f.rule, '2')}")
+            if verbose and show_fix:
+                lines.append(f"           {st(tick(f.detail), '2')}")
+                for sql_line in (f.suggestion or "").splitlines():
+                    lines.append(f"           {st(sql_line, '32')}")
+                lines.append("")
+        if not (verbose and show_fix):
+            lines.append("")
+
+    if not d.new_findings and not d.resolved_findings:
+        lines += ["  No new or resolved findings.", ""]
+    findings(st("New findings", "31;1" if d.new_findings else "1"), d.new_findings, True)
+    findings(st("Resolved findings", "32;1"), d.resolved_findings, False)
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def to_diff_markdown(d: SchemaDiff) -> str:
+    s = d.summary()
+    sev = s["new_findings_by_severity"]
+    out = [
+        "## dbsight: schema diff",
+        "",
+        f"`{d.old_label}` → `{d.new_label}`",
+        "",
+        "| Tables added | Tables removed | Tables changed | New findings | Resolved findings |",
+        "|---:|---:|---:|---:|---:|",
+        f"| {s['tables_added']} | {s['tables_removed']} | {s['tables_changed']} "
+        f"| {s['new_findings']} | {s['resolved_findings']} |",
+        "",
+    ]
+    out += [f"> note: {n}" for n in d.notes] + ([""] if d.notes else [])
+
+    out += ["### Schema changes", ""]
+    if not d.changes:
+        out += ["No schema changes.", ""]
+    for tid, cs in _by_table(d.changes).items():
+        table_change = next((c for c in cs if c.object == "table"), None)
+        if table_change:
+            out.append(f"- {_MD_MARK[table_change.kind]} table `{tid}` {table_change.kind} "
+                       f"({table_change.detail})")
+            continue
+        out.append(f"- {_MD_MARK['changed']} table `{tid}`")
+        out += [f"  - {_MD_MARK[c.kind]} {_change_line(c)}" for c in cs]
+    if d.changes:
+        out.append("")
+
+    counts = " · ".join(f"{_ICON[k]} {sev[k]} {k}" for k in SEVERITIES if sev[k])
+    out += [f"### New findings ({len(d.new_findings)})" + (f": {counts}" if counts else ""), ""]
+    if not d.new_findings:
+        out += ["None. ✨", ""]
+    for f in d.new_findings:
+        out += [f"<details><summary>{_ICON[f.severity]} {_md_inline(f.title)} · <code>{f.rule}</code>"
+                "</summary>", "", f.detail, ""]
+        if f.suggestion:
+            out += ["```sql", f.suggestion, "```", ""]
+        out += ["</details>", ""]
+    if d.resolved_findings:
+        out += [f"### Resolved findings ({len(d.resolved_findings)})", ""]
+        out += [f"- ✅ {f.title} · `{f.rule}`" for f in d.resolved_findings]
+        out.append("")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def _md_inline(title: str) -> str:
+    """Backticks don't render inside <summary>: use <code> there."""
+    escaped = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+
+
+def to_diff_json(d: SchemaDiff) -> str:
+    return json.dumps(d.to_dict(), indent=2, ensure_ascii=False) + "\n"

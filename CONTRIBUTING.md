@@ -38,7 +38,8 @@ src/dbsight/
 ├── model.py         # plain dataclasses: Schema, Table, Column, ForeignKey, Index
 ├── introspect.py    # live database -> Schema (via SQLAlchemy's inspector)
 ├── analysis.py      # graph building + all the rules -> Report
-├── render.py        # Report -> HTML, Markdown, Mermaid, DOT, JSON, terminal text
+├── render.py        # Report -> HTML, Markdown, Mermaid, DOT, JSON, terminal text (and diffs)
+├── diff.py          # two Schemas -> SchemaDiff (changes + new/resolved findings)
 ├── cli.py           # the `dbsight` command
 ├── demo.py/.sql     # sample database used by `dbsight demo` and the tests
 └── static/
@@ -47,6 +48,7 @@ src/dbsight/
 tests/
 ├── test_analysis.py         # rules, against the demo DB and small hand-made schemas
 ├── test_cli.py              # commands and output formats
+├── test_diff.py             # schema diff, hand-made schemas and a migrated demo DB
 └── test_live_databases.py   # PostgreSQL / MySQL, run in CI
 ```
 

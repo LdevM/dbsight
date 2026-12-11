@@ -19,10 +19,11 @@ from pathlib import Path
 import pytest
 
 from dbsight.analysis import analyze
+from dbsight.diff import diff
 from dbsight.introspect import introspect
 
 FIXTURE = Path(__file__).parent / "fixtures" / "portable.sql"
-TABLES = ["order_items", "orders", "wishlists", "audit_log", "products", "users"]
+TABLES = ["invoices", "order_items", "orders", "wishlists", "audit_log", "products", "users"]
 
 TARGETS = {
     "postgresql": os.environ.get("DBSIGHT_TEST_POSTGRES_URL"),
@@ -92,3 +93,57 @@ def test_live_database(dialect):
 
     # INTEGER/BIGINT mismatch does not exist in the fixture; types must line up.
     assert not [f for f in report.findings if f.rule == "fk-type-mismatch"]
+
+
+# A migration on top of the fixture; dialect-specific where the syntax differs.
+MIGRATION = [
+    "ALTER TABLE users ADD COLUMN phone VARCHAR(20)",
+    "ALTER TABLE wishlists ADD CONSTRAINT fk_wishlists_user FOREIGN KEY (user_id) REFERENCES users (id)",
+    "CREATE TABLE invoices (id INTEGER NOT NULL, order_id BIGINT NOT NULL, PRIMARY KEY (id), "
+    "CONSTRAINT fk_invoices_order FOREIGN KEY (order_id) REFERENCES orders (id))",
+]
+MIGRATION_BY_DIALECT = {
+    "postgresql": ["ALTER INDEX ix_products_name RENAME TO ix_products_title",
+                   "ALTER TABLE products ALTER COLUMN name DROP NOT NULL"],
+    "mysql": ["ALTER TABLE products RENAME INDEX ix_products_name TO ix_products_title",
+              "ALTER TABLE products MODIFY name VARCHAR(200) NULL"],
+}
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_diff(dialect):
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    from sqlalchemy import create_engine, text
+
+    _load_fixture(url)
+    before = introspect(url)
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        for stmt in MIGRATION + MIGRATION_BY_DIALECT[dialect]:
+            conn.execute(text(stmt))
+    engine.dispose()
+    after = introspect(url)
+
+    d = diff(before, after)
+    got = {(c.kind, c.object, c.table, c.name) for c in d.changes}
+    assert {
+        ("added", "table", "invoices", None),
+        ("added", "column", "users", "phone"),
+        ("added", "foreign key", "wishlists", "fk_wishlists_user"),
+        ("changed", "index", "products", "ix_products_title"),
+        ("changed", "column", "products", "name"),
+    } <= got
+    assert not [c for c in d.changes if c.table not in ("invoices", "users", "wishlists", "products")]
+    [rename] = [c for c in d.changes if c.object == "index" and c.kind == "changed"]
+    assert rename.detail == "renamed ix_products_name → ix_products_title"
+
+    new = {(f.rule, f.table) for f in d.new_findings}
+    resolved = {(f.rule, f.table) for f in d.resolved_findings}
+    assert ("inferred-relation", "wishlists") in resolved
+    if dialect == "postgresql":
+        assert {("fk-without-index", "invoices"), ("fk-without-index", "wishlists")} <= new
+    else:  # MySQL indexes every foreign key by itself
+        assert ("added", "index", "wishlists", "fk_wishlists_user") in got
+        assert not [f for f in d.new_findings if f.rule == "fk-without-index"]

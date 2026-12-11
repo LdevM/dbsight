@@ -23,6 +23,11 @@ All notable changes to this project are documented here. The format follows
 - HTML: "Size" selector to size the graph nodes by connections (default), disk size or rows (log scale).
 - When something can't be collected (no `SELECT` on `mysql.innodb_index_stats`, SQLite without `dbstat`),
   dbsight prints a `note:` explaining why (`Schema.notes`, also shown at the bottom of the HTML sidebar).
+- `dbsight diff OLD [NEW]`: compares two schemas (snapshot, URL or SQLite file, in any combination) and
+  lists tables, columns (type, nullable, default), primary keys, foreign keys and indexes added, removed
+  or changed, plus the findings the change introduced or resolved. Text, Markdown (for PR comments) and
+  JSON output; `--fail-on SEVERITY` counts only new findings. Foreign keys and indexes are matched by
+  definition, so renames show up as renames. Statistics-based rules are left out unless `--with-stats`.
 
 ## [0.1.0] - 2026-12-10
 
