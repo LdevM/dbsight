@@ -44,8 +44,8 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 - 📄 **Um único arquivo HTML autocontido**: funciona offline, sem servidor, fácil de anexar num ticket ou PR.
 - 📚 **Relatórios que escalam**: num schema grande, uma regra que dispara 40 vezes vira um bloco só (a explicação uma vez, a lista, um script SQL), com uma lista "comece por aqui" das primeiras correções, `--group-by rule|table`, `--explain REGRA` e `--min-severity`. Veja [O relatório no terminal](#o-relatório-no-terminal).
 - 🧾 **Contexto para assistentes de IA**: `dbsight context` gera um Markdown compacto para colar no Claude, Cursor ou ChatGPT: cada tabela numa linha, os achados com ids estáveis e SQL de correção, e os avisos que impedem o assistente de chutar. Veja [Contexto para assistentes de IA](#contexto-para-assistentes-de-ia).
-- 🤖 **Pronto para CI**: `dbsight report --fail-on high` quebra o build quando alguém cria uma tabela sem chave primária.
-- ⚙️ **Configuração do projeto**: limites, regras ignoradas (no geral ou por tabela) e opções padrão em `dbsight.toml` ou `pyproject.toml`; os relatórios sempre listam o que foi ignorado. Veja [Configuração](#configuração-dbsighttoml).
+- 🤖 **Pronto para CI**: `dbsight report --fail-on high` quebra o build quando alguém cria uma tabela sem chave primária. Num banco que já existe, um [baseline](#aceitando-os-achados-que-já-existem-baseline) aceita os achados de hoje como dívida conhecida, e o CI só quebra com os novos.
+- ⚙️ **Configuração do projeto**: limites, regras ignoradas (no geral, por tabela ou um achado pelo id) e opções padrão em `dbsight.toml` ou `pyproject.toml`; os relatórios sempre listam o que foi ignorado. Veja [Configuração](#configuração-dbsighttoml).
 - 🔀 **Diff de schema**: `dbsight diff` mostra o que uma migration adicionou, removeu ou alterou, e quais achados ela trouxe ou resolveu, em texto, comentário de PR em Markdown ou JSON.
 - 🔁 **Exportações**: Mermaid (renderiza no GitHub), Graphviz DOT, JSON, Markdown.
 - 🔒 **Somente leitura**: lê apenas os metadados do catálogo. Seus dados nunca são lidos (exceto a contagem de linhas opcional no SQLite) e nunca saem da sua máquina.
@@ -98,10 +98,11 @@ dbsight html --open
 | Comando | O que faz |
 |---|---|
 | `dbsight html [URL]` | Gera o grafo interativo (`dbsight.html` por padrão). `--open` abre no navegador. |
-| `dbsight report [URL]` | Mostra os achados. `-v` explica cada um e mostra o SQL da correção. `-f markdown\|json` para outros formatos. `--fail-on SEVERIDADE` sai com código 1 se houver achado dessa severidade ou pior. Opções de layout abaixo. |
+| `dbsight report [URL]` | Mostra os achados. `-v` explica cada um e mostra o SQL da correção. `-f markdown\|json` para outros formatos. `--fail-on SEVERIDADE` sai com código 1 se houver achado dessa severidade ou pior (achados aceitos no baseline não contam). `--fail-on-stale` também sai com 1 quando uma entrada do baseline ou um id de `[[ignore]]` não bate mais com nenhum achado. Opções de layout abaixo. |
 | `dbsight export [URL]` | `-f mermaid` (diagrama ER), `dot` (Graphviz), `json` (relatório completo) ou `schema` (snapshot para analisar depois, sem conexão). |
 | `dbsight diff ANTES [DEPOIS]` | Compara dois schemas (snapshot, URL ou arquivo SQLite, em qualquer combinação; `DEPOIS` usa `$DATABASE_URL` por padrão): tabelas, colunas, chaves primárias, foreign keys, índices e views adicionados, removidos ou alterados, mais os achados que a mudança trouxe ou resolveu. `-f markdown\|json`, `-v`, `--explain`, `--min-severity`, `--no-fold` e `--fail-on SEVERIDADE` (só achados *novos* contam). Veja [Revisando migrations](#revisando-migrations-diff-de-schema). |
 | `dbsight context [URL]` | Markdown compacto para assistentes de IA: schema, achados com ids estáveis e SQL, e avisos. `-o ARQUIVO`, `--focus GLOB`, `--depth N`, `--full`, `--max-tokens N`. Veja [Contexto para assistentes de IA](#contexto-para-assistentes-de-ia). |
+| `dbsight baseline [URL]` | Grava todos os achados atuais em `dbsight-baseline.json` (ou `-o ARQUIVO`, ou `baseline` na configuração) para versionar: os relatórios passam a listá-los como dívida conhecida aceita e o `--fail-on` só conta os novos. Rodar de novo acrescenta os achados novos e mantém os motivos escritos no arquivo; `--prune` remove as entradas que não batem mais. Veja [Aceitando os achados que já existem](#aceitando-os-achados-que-já-existem-baseline). |
 | `dbsight init` | Cria um `dbsight.toml` inicial com todas as opções comentadas (`--force` sobrescreve). Veja [Configuração](#configuração-dbsighttoml). |
 | `dbsight demo` | Cria um banco de exemplo com problemas plantados e abre o grafo dele. |
 
@@ -113,6 +114,7 @@ Opções comuns a `html`, `report`, `export` e `context` (`diff` também aceita 
 | `-x, --exclude GLOB` | Ignora tabelas e views pelo nome, ex.: `-x 'django_*' -x 'tmp_*'`. Pode repetir. |
 | `--ignore REGRA` | Não reporta uma regra, ex.: `--ignore hub-table`. Pode repetir. |
 | `--no-stats` | Não coleta a contagem de linhas, os contadores de uso nem o tamanho em disco. |
+| `--baseline ARQUIVO` | Achados aceitos como dívida conhecida (gravados pelo `dbsight baseline`): listados como aceitos, não contados. `--no-baseline` ignora o que está na configuração. |
 | `--no-views` | Deixa views e materialized views de fora (elas são lidas por padrão). |
 | `--config CAMINHO` | Lê as opções deste arquivo em vez do `dbsight.toml` / `pyproject.toml` mais próximo. |
 | `--no-config` | Ignora qualquer arquivo de configuração. |
@@ -177,6 +179,8 @@ exclude = ["django_*", "tmp_*"]   # como -x
 views = true                      # false = --no-views
 stats = true                      # false = --no-stats
 fail-on = "high"                  # report e diff
+baseline = "dbsight-baseline.json"   # como --baseline; relativo a este arquivo
+fail-on-stale = false             # como --fail-on-stale
 
 [report]                          # layout dos relatórios em texto e Markdown
 group-by = "severity"             # ou "rule", "table"
@@ -211,6 +215,10 @@ reason = "log só de inserção, sem chave primária por design"
 [[ignore]]
 rule = "*"                        # todas as regras, só nessas tabelas
 tables = ["legacy_*"]
+
+[[ignore]]                        # exatamente um achado, pelo id que os relatórios mostram
+id = "F-mpqt2"                    # ou ids = ["F-mpqt2", "F-7k2mq"]
+reason = "mantido de propósito: a exportação mensal usa"   # obrigatório com id
 ```
 
 - **A linha de comando sempre ganha**: `-s`, `--fail-on`, `--explain` e as outras opções de `[report]` e
@@ -223,6 +231,11 @@ tables = ["legacy_*"]
   cada um com o motivo), o Markdown ganha uma seção recolhida "Ignored", o JSON um array `ignored`, o
   HTML uma lista em cinza "Ignored by configuration" abaixo dos problemas, e o `dbsight diff` conta os
   achados novos que um ignore escondeu. Achados escondidos com `--ignore` aparecem do mesmo jeito.
+- **Por regra ou por id**: `rule` + `tables` esconde também os achados futuros daquela regra naquelas tabelas;
+  `id` esconde um achado e mais nada (um problema novo na mesma tabela continua aparecendo). Os ids são os
+  mesmos entre execuções, snapshots e leituras do banco vivo; os relatórios, o `dbsight context` e os detalhes
+  do HTML mostram os ids, e o HTML tem um botão **Copy [[ignore]]** em cada achado. Um id que não bate mais com
+  nada (o achado foi corrigido, ou a tabela ou as colunas mudaram) aparece como obsoleto (stale).
 - O `dbsight diff` usa a mesma configuração nos dois lados, então um limite nunca transforma um achado
   antigo em novo.
 
@@ -230,7 +243,10 @@ tables = ["legacy_*"]
 
 Clique em qualquer tabela para abrir os detalhes: problemas com SQL pronto para
 copiar, colunas (`PK`, `FK` e `FK?` para inferidas), o que ela referencia, quem a
-referencia e seus índices, com o tamanho em disco quando o banco informa.
+referencia e seus índices, com o tamanho em disco quando o banco informa. Cada problema mostra seu id
+estável e um botão **Copy [[ignore]]** que copia uma entrada de `dbsight.toml` que esconde exatamente aquele
+achado. Achados aceitos no [baseline](#aceitando-os-achados-que-já-existem-baseline) ou ignorados pela
+configuração aparecem à parte, em cinza, na barra lateral e nos detalhes da tabela.
 
 <img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/table-details.png" alt="Painel de detalhes da tabela orders, listando um índice faltando, um tipo incompatível e um índice redundante, cada um com o SQL sugerido" width="100%">
 
@@ -312,7 +328,9 @@ dbsight context prod-schema.json --focus orders --depth 2  # orders e tudo a at�
 - **Avisos primeiro**: quanto tempo os contadores de uso cobrem (ou que isso é desconhecido), se a contagem de
   linhas é estimada, as regras que não puderam rodar e por quê (`Not checked: unused-index … statistics cover only 2 days`),
   as regras que rodaram e não acharam nada (para o assistente não sugerir de novo), o que `-x`, `[[ignore]]` ou
-  `--focus` deixaram de fora, e o que o dbsight não enxerga (queries, código, valores das linhas, triggers, permissões).
+  `--focus` deixaram de fora, os achados ignorados de propósito ou aceitos no baseline (com ids e motivos, para o
+  assistente não trazê-los de volta sem você pedir), e o que o dbsight não enxerga (queries, código, valores das
+  linhas, triggers, permissões).
 - **Uma linha por tabela**: colunas com o tipo, `!` para NOT NULL, a chave primária, foreign keys (`→users.id`),
   relações inferidas (`~→users.id`), depois os outros índices (parciais, de expressão, com `INCLUDE` e gin/gist
   aparecem como tal), linhas, tamanho e leituras. As views dizem o que leem. O prefixo do schema principal
@@ -402,6 +420,43 @@ GitHub Actions rodando suas migrations num banco descartável:
 `--fail-on` aceita `high`, `medium`, `low` ou `info`. Para regras ou tabelas que não fazem
 sentido no seu projeto, versione um [`dbsight.toml`](#configuração-dbsighttoml) com entradas
 `[[ignore]]` (e um `reason`), ou use `--ignore REGRA`.
+
+### Aceitando os achados que já existem (baseline)
+
+Num banco que já tem uns anos, a maioria dos achados é antiga e conhecida: o `--fail-on` quebraria todo
+build por problemas que ninguém mexeu. Aceite o estado de hoje uma vez, versione o arquivo, e o CI só se
+importa com o que é novo:
+
+```bash
+dbsight baseline "$DATABASE_URL"        # grava dbsight-baseline.json: faça commit dele
+echo 'baseline = "dbsight-baseline.json"' >> dbsight.toml
+```
+
+```yaml
+- name: Verificar schema do banco
+  run: |
+    pip install "dbsight[postgres]"
+    dbsight report "$DATABASE_URL" --fail-on high --fail-on-stale -v   # lê o baseline do dbsight.toml
+```
+
+- **Aceito, não escondido**: os achados do baseline aparecem à parte, como os ignorados
+  (`Accepted: 150 findings as known debt in dbsight-baseline.json (40 fk-without-index, …)`, uma seção
+  recolhida no Markdown, `accepted` no JSON, um grupo "Accepted" no HTML, uma linha no `dbsight context` para o
+  assistente não trazê-los de volta). O `--fail-on` nunca os conta.
+- **Piorou, conta como novo**: um achado aceito como `low` que vira `medium` (uma tabela que passou de
+  `small-table-rows`) volta a ser reportado, marcado com `was low in the baseline`. Algumas severidades
+  dependem da contagem de linhas (uma tabela isolada e vazia é `high`), então grave o baseline do mesmo tipo
+  de banco que o CI confere: do banco do CI para o CI, da produção para relatórios da produção.
+- **A dívida diminui**: quando uma correção elimina um achado aceito, a entrada dele fica **obsoleta** (stale) e
+  todo relatório avisa. `--fail-on-stale` (ou `fail-on-stale = true`) quebra o CI até alguém rodar
+  `dbsight baseline --prune` e versionar o arquivo menor. Entradas que a execução não consegue conferir (regras
+  de uso sem estatísticas, tabelas excluídas com `-x`, schemas não lidos) nunca são chamadas de obsoletas.
+- **Legível no review**: uma entrada por achado com id, regra, severidade, tabela e assunto, em ordem, sem
+  contagem de linhas nem datas, então o arquivo só muda quando os achados mudam (e sai igual de um snapshot e
+  do banco vivo). Acrescente um `"reason"` à mão em qualquer entrada; o `dbsight baseline` mantém.
+- **Ignorar por id ou baseline?** `[[ignore]]` com `id` diz "isto está certo assim, por design" e exige um
+  motivo. O baseline diz "isto é dívida que conhecemos e pretendemos corrigir".
+- `dbsight diff --baseline ARQUIVO` lista como aceitos, e não como novos, os achados novos que o baseline já aceita.
 
 ### Revisando migrations (diff de schema)
 
@@ -510,6 +565,9 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
   Claude, Cursor, ChatGPT e afins: uma linha por tabela (colunas, chaves, linhas, tamanho), achados sem
   repetição com ids estáveis (`F-mpqt2`) e o SQL de correção, mais os avisos que evitam conclusões erradas (idade
   das estatísticas, notas, o que o dbsight já descartou). `--focus TABELA --depth N` manda só parte de um banco grande
+- [x] **Ignorar achados pelo id + arquivo de baseline**: `[[ignore]] id = "F-mpqt2"` com um motivo, e
+  `dbsight baseline` para aceitar os achados atuais como dívida conhecida, assim o `--fail-on` só conta os novos;
+  entradas obsoletas são avisadas (`--fail-on-stale`, `dbsight baseline --prune`)
 - [ ] Imagem Docker
 - [ ] **Supabase**: conectar com a connection string do projeto (direta ou pooler), tratar os schemas
   internos (`auth`, `storage`, `realtime`...) e mostrar as políticas de Row Level Security nos detalhes da tabela

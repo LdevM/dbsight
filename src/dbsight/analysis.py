@@ -17,8 +17,9 @@ import hashlib
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
+from .baseline import Baseline, BaselineEntry
 from .model import Index, Schema, Table, View
 
 SEVERITIES = ("high", "medium", "low", "info")
@@ -36,17 +37,25 @@ class Thresholds:
     isolated_cluster_min_tables: int = 2  # isolated-cluster: islands at least this big
 
 
+class IgnoreError(ValueError):
+    """An ``[[ignore]]`` id that now matches more than one finding."""
+
+
 @dataclass
 class Ignore:
     """Hide findings of ``rule`` ("*" = every rule), on every table or only on tables
-    whose name or ``schema.name`` matches one of the ``tables`` globs."""
+    whose name or ``schema.name`` matches one of the ``tables`` globs; or, with ``ids``,
+    exactly the findings with these stable ids (``rule`` and ``tables`` are then unused)."""
 
-    rule: str
+    rule: str = "*"
     tables: list[str] | None = None
     reason: str | None = None
     source: str = "cli"  # "cli" (--ignore) or the config file it came from
+    ids: list[str] | None = None
 
     def matches(self, f: Finding) -> bool:
+        if self.ids is not None:
+            return f.id in self.ids
         if self.rule not in ("*", f.rule):
             return False
         if self.tables is None:
@@ -83,6 +92,9 @@ class Finding:
     # Stable id ("F-7k2mq"), the same on every run while the finding is about the same
     # thing: a hash of the rule, the table and the subject (see ``assign_ids``).
     id: str | None = None
+    # Set when the baseline accepted this finding at a lower severity: it got worse,
+    # so it counts as new again.
+    baseline_severity: str | None = None
 
     @property
     def label(self) -> str:
@@ -102,6 +114,46 @@ class IgnoredFinding:
 
 
 @dataclass
+class AcceptedFinding:
+    """A finding the baseline file accepted as known debt: listed, never counted."""
+
+    finding: Finding
+    reason: str | None = None
+
+    def to_dict(self) -> dict:
+        return {**asdict(self.finding), "reason": self.reason}
+
+
+@dataclass
+class StaleEntry:
+    """A baseline entry or an ``[[ignore]]`` id that no finding matches any more: the
+    problem was fixed, or what it was about changed. ``checked`` is False when the run
+    couldn't tell (the rule didn't run, or the table wasn't read)."""
+
+    kind: str  # "baseline" or "ignore"
+    id: str | None
+    source: str  # the file it's in
+    rule: str | None = None
+    table: str | None = None
+    subject: str | None = None
+    reason: str | None = None
+    severity: str | None = None  # baseline entries: the severity they were accepted at
+    checked: bool = True
+    why: str = "no finding matches it any more: fixed, or the table or columns changed"
+
+    @property
+    def what(self) -> str:
+        return " ".join(x for x in (self.rule, self.subject or self.table) if x)
+
+    @property
+    def label(self) -> str:
+        return f"{self.id} ({self.what})" if self.id and self.what else self.id or self.what
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
 class Report:
     schema: Schema
     edges: list[Edge]
@@ -110,6 +162,9 @@ class Report:
     degree: dict[str, int]  # declared relations per table (in + out, self refs excluded)
     ignored: list[IgnoredFinding] = field(default_factory=list)
     config: str | None = None  # config file the run used, for the record
+    accepted: list[AcceptedFinding] = field(default_factory=list)  # in the baseline: known debt
+    stale: list[StaleEntry] = field(default_factory=list)  # baseline entries / ignore ids matching nothing
+    baseline: str | None = None  # baseline file the run used
     # Rules that couldn't run on this schema and why (e.g. no usage statistics), so
     # "nothing found" isn't mistaken for "checked and fine".
     not_checked: dict[str, str] = field(default_factory=dict)
@@ -142,6 +197,10 @@ class Report:
             out["view_dependencies"] = sum(1 for e in self.edges if e.kind == "view")
         if self.ignored:
             out["ignored_findings"] = len(self.ignored)
+        if self.baseline:
+            out["accepted_findings"] = len(self.accepted)
+        if self.stale:
+            out["stale_entries"] = sum(1 for e in self.stale if e.checked)
         return out
 
     def to_dict(self) -> dict:
@@ -152,13 +211,21 @@ class Report:
             "schema": self.schema.to_dict(),
             "edges": [asdict(e) for e in self.edges],
             "findings": [asdict(f) for f in self.findings],
-            "rules": rule_docs(self.findings + [i.finding for i in self.ignored]),
+            "rules": rule_docs(self.all_findings),
             "components": self.components,
             "degree": self.degree,
             "ignored": [i.to_dict() for i in self.ignored],
+            "accepted": [a.to_dict() for a in self.accepted],
+            "stale": [e.to_dict() for e in self.stale],
             "not_checked": self.not_checked,
             "config": self.config,
+            "baseline": self.baseline,
         }
+
+    @property
+    def all_findings(self) -> list[Finding]:
+        """Every finding the rules produced: counted, ignored or accepted."""
+        return self.findings + [i.finding for i in self.ignored] + [a.finding for a in self.accepted]
 
 
 # --------------------------------------------------------------------------- #
@@ -1019,11 +1086,15 @@ def not_checked(schema: Schema, thresholds: Thresholds | None = None) -> dict[st
 
 
 def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[str | Ignore] = (),
-            thresholds: Thresholds | None = None) -> Report:
+            thresholds: Thresholds | None = None, baseline: Baseline | None = None,
+            exclude: Iterable[str] = ()) -> Report:
     """Build the relationship graph and run every rule.
 
     ``ignore`` takes rule names (as ``--ignore`` does) or :class:`Ignore` entries; the
-    findings they hide end up in ``Report.ignored`` instead of ``Report.findings``."""
+    findings they hide end up in ``Report.ignored`` instead of ``Report.findings``.
+    Findings in ``baseline`` end up in ``Report.accepted``, unless they got worse.
+    Baseline entries and ignore ids that match nothing end up in ``Report.stale``;
+    ``exclude`` (the -x globs) tells a fixed finding from one on a table left out."""
     declared = declared_edges(schema)
     # Drop FKs pointing outside the analyzed set (e.g. excluded tables or other schemas).
     known = {t.id for t in schema.tables}
@@ -1031,28 +1102,48 @@ def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[st
     edges = declared + inferred_edges(schema, declared) + view_edges(schema)
 
     ctx = Context(schema, edges, thresholds)
-    ignores = [i if isinstance(i, Ignore) else Ignore(i) for i in ignore]
-    findings: list[Finding] = []
-    ignored: list[IgnoredFinding] = []
-    for rule in rules or RULES:
-        for f in rule(ctx):
-            hit = next((i for i in ignores if i.matches(f)), None)
-            if hit:
-                ignored.append(IgnoredFinding(f, hit.source, hit.reason))
-            else:
-                findings.append(f)
-
+    every = rules is None or len(rules) == len(RULES)
+    rules = rules or RULES
+    produced = [f for rule in rules for f in rule(ctx)]
     if schema.dialect == "sqlite":
-        for f in findings + [i.finding for i in ignored]:
+        for f in produced:
             if f.suggestion and re.search(r"ADD PRIMARY KEY|ADD CONSTRAINT|ALTER COLUMN", f.suggestion):
                 f.suggestion = "-- SQLite: apply by recreating the table (sqlite.org/lang_altertable.html)\n" + f.suggestion
 
     order = {s: i for i, s in enumerate(SEVERITIES)}
-    def key(f: Finding) -> tuple:
-        return (order[f.severity], f.rule, f.table or "")
-    findings.sort(key=key)
-    ignored.sort(key=lambda i: key(i.finding))
-    assign_ids(findings + [i.finding for i in ignored])
+    produced.sort(key=lambda f: (order[f.severity], f.rule, f.table or ""))
+    assign_ids(produced)  # before ignoring: [[ignore]] may name findings by id
+    report_not_checked = not_checked(schema, thresholds)
+    stale: list[StaleEntry] = []
+
+    ignores, missing_ids = _resolve_ids([i if isinstance(i, Ignore) else Ignore(i) for i in ignore], produced)
+    findings: list[Finding] = []
+    ignored: list[IgnoredFinding] = []
+    for f in produced:
+        hit = next((i for i in ignores if i.matches(f)), None)
+        if hit:
+            ignored.append(IgnoredFinding(f, hit.source, hit.reason))
+        else:
+            findings.append(f)
+    # An id says nothing about its rule, so it's only stale for sure when every rule ran.
+    # Usage rules never produce findings off PostgreSQL: no id can name one there.
+    skipped = sorted(r for r in report_not_checked if schema.dialect == "postgresql" or r not in USAGE_RULES)
+    unsure = "" if every and not skipped else (
+        "some rules weren't checked: " + ", ".join(skipped) if skipped else "not every rule ran")
+    for ig, i in missing_ids:
+        stale.append(StaleEntry("ignore", i, ig.source, reason=ig.reason, checked=not unsure,
+                                **({"why": unsure} if unsure else {})))
+
+    accepted: list[AcceptedFinding] = []
+    if baseline is not None:
+        findings, accepted, leftover = apply_baseline(baseline, findings)
+        # An entry whose finding an ignore hides isn't stale: the finding is still there.
+        _, leftover = Baseline(leftover).match([i.finding for i in ignored])
+        ran = {rule_name(r) for r in rules}
+        for e in leftover:
+            why = _unchecked(e, schema, ran, report_not_checked, list(exclude))
+            stale.append(StaleEntry("baseline", e.id, baseline.label, e.rule, e.table, e.subject, e.reason,
+                                    e.severity, checked=why is None, **({"why": why} if why else {})))
     return Report(
         schema=schema,
         edges=edges,
@@ -1060,5 +1151,76 @@ def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[st
         components=connected_components(ctx.tables, ctx.declared),
         degree=ctx.degree,
         ignored=ignored,
-        not_checked=not_checked(schema, thresholds),
+        not_checked=report_not_checked,
+        accepted=accepted,
+        stale=stale,
+        baseline=baseline.label if baseline is not None else None,
     )
+
+
+def apply_baseline(baseline: Baseline, findings: list[Finding]
+                   ) -> tuple[list[Finding], list[AcceptedFinding], list[BaselineEntry]]:
+    """Split findings into (still counted, accepted, entries that matched nothing). A
+    finding more severe than its entry stays counted, marked with ``baseline_severity``."""
+    matched, leftover = baseline.match(findings)
+    kept: list[Finding] = []
+    accepted: list[AcceptedFinding] = []
+    for n, f in enumerate(findings):
+        e = matched.get(n)
+        if e is None:
+            kept.append(f)
+        elif SEVERITIES.index(f.severity) < SEVERITIES.index(e.severity):
+            f.baseline_severity = e.severity
+            note = f"was {e.severity} in the baseline"
+            f.facts = f"{f.facts}; {note}" if f.facts else note
+            kept.append(f)
+        else:
+            accepted.append(AcceptedFinding(f, e.reason))
+    return kept, accepted, leftover
+
+
+def _resolve_ids(ignores: list[Ignore], findings: list[Finding]) -> tuple[list[Ignore], list[tuple[Ignore, str]]]:
+    """Turn each ignore id into the full id it names. An id may be a prefix: ids grow
+    longer when two keys clash, and the longer id starts with the shorter one."""
+    have = {f.id for f in findings if f.id}
+    out: list[Ignore] = []
+    missing: list[tuple[Ignore, str]] = []
+    for ig in ignores:
+        if ig.ids is None:
+            out.append(ig)
+            continue
+        full = []
+        for i in ig.ids:
+            if i in have:
+                full.append(i)
+                continue
+            longer = sorted(x for x in have if x.startswith(i))
+            if len(longer) == 1:
+                full.append(longer[0])
+            elif longer:
+                raise IgnoreError(f"[[ignore]] id {i} ({ig.source}) now matches {len(longer)} findings: "
+                                  f"{', '.join(longer)}. Use the longer id of the one you mean.")
+            else:
+                missing.append((ig, i))
+        out.append(replace(ig, ids=full))
+    return out, missing
+
+
+def _unchecked(e: BaselineEntry, schema: Schema, ran: set[str], not_run: dict[str, str],
+               exclude: list[str]) -> str | None:
+    """Why this run can't say an entry is stale, or None if it can."""
+    if e.rule not in ran:
+        return "its rule didn't run here"
+    if e.rule in not_run:
+        return f"its rule wasn't checked: {not_run[e.rule]}"
+    if e.table:
+        names = (e.table, e.table.rsplit(".", 1)[-1])
+        if any(fnmatch.fnmatchcase(n, p) for n in names for p in exclude):
+            return "its table is excluded (-x / exclude)"
+        objs = [t.id for t in schema.tables] + [v.id for v in schema.views]
+        if e.table not in objs:
+            def qual(name: str) -> str:
+                return name.rsplit(".", 1)[0] if "." in name else ""
+            if qual(e.table) not in {qual(o) for o in objs}:
+                return "its table's schema wasn't read"
+    return None
