@@ -6,14 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- PostgreSQL 16+: collect `last_idx_scan` / `last_seq_scan`. Table details show the date a table was last read
+  and when an index was last scanned (relative age in the tooltip).
+  Older servers and old snapshots keep working (`Index.last_scan` / `Table.last_read` are optional).
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
 
 - Live demo on GitHub Pages (https://ldevm.github.io/dbsight/), rebuilt on every release by `.github/workflows/pages.yml`.
-- PostgreSQL 16+: collect `last_idx_scan` / `last_seq_scan`. Table details show the date a table was last read
-  and when an index was last scanned (relative age in the tooltip).
-  Older servers and old snapshots keep working (`Index.last_scan` / `Table.last_read` are optional).
 - Reports that scale to big schemas. In text and Markdown, a rule that fires 2+ times at a severity is folded
   into one block: without `-v` one line plus the list of tables; with `-v` the explanation once, then one SQL script to
   copy where each fix ends with what is specific to it as a comment (findings without a fix are listed with
