@@ -610,6 +610,12 @@ Contribuições de qualquer tamanho são bem-vindas: novas regras, suporte e cor
 para outros bancos, melhorias na interface, traduções, documentação. Comece pelo
 [CONTRIBUTING.md](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md); adicionar uma regra é uma função e um teste.
 
+### Contribuidores
+
+Obrigado a todos que já contribuíram com o dbsight:
+
+- [@flaviomartil](https://github.com/flaviomartil): quando tabelas e índices foram usados pela última vez, no PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16))
+
 ## Licença
 
 [MIT](https://github.com/LdevM/dbsight/blob/main/LICENSE). O HTML gerado embute o [Cytoscape.js](https://js.cytoscape.org/) e o

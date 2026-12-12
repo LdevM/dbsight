@@ -167,7 +167,7 @@ we ask is the same as for any contribution, with a little extra care:
   branch ourselves (keep "Allow edits by maintainers" on); your authorship stays.
 - **Severity changes and new rules** are agreed in the issue before the code, so nobody spends time on an
   approach that won't be merged.
-- **Credit**: merged contributions are thanked by name in the CHANGELOG and the release notes.
+- **Credit**: merged contributions are thanked by name in the CHANGELOG and the release notes, and listed under "Contributors" in the README.
 
 By contributing you agree that your work is licensed under the project's [MIT license](LICENSE),
 and to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
