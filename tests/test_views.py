@@ -64,7 +64,9 @@ def test_table_rules_never_apply_to_views():
     # a view has no primary key, foreign keys or indexes of its own: nothing to report
     v = view("wide", ["users"])
     v.columns = [Column(f"c{i}", "TEXT") for i in range(60)]
-    r = analyze(schema([tbl("users")], [v, view("mv", ["users"], materialized=True, row_count=0)]))
+    mv = view("mv", ["users"], materialized=True, row_count=0,
+              indexes=[Index("ix_mv", ["x"], unique=True)])
+    r = analyze(schema([tbl("users")], [v, mv]))
     assert not [f for f in r.findings if f.table in ("wide", "mv")]
 
 
@@ -97,6 +99,41 @@ def test_materialized_view_indexes_are_never_unused_index():
     ix = Index("ix_mv", ["x"], scans=0)
     r = analyze(schema([tbl("users")], [mat(reads=100, indexes=[ix])], stats_days=30))
     assert not [f for f in r.findings if f.rule == "unused-index"]
+
+
+def found_matview_without_unique_index(*views):
+    r = analyze(schema([tbl("users")], views))
+    return [f for f in r.findings if f.rule == "matview-without-unique-index"]
+
+
+def test_matview_without_unique_index():
+    [f] = found_matview_without_unique_index(mat())
+    assert (f.severity, f.table) == ("low", "mv")
+    assert "ACCESS EXCLUSIVE" in f.detail
+    assert "sql-refreshmaterializedview.html" in f.detail
+    assert f.suggestion.endswith('CREATE UNIQUE INDEX "ux_mv_columns" ON "mv" (<columns>);')
+
+
+def test_matview_with_unique_index_does_not_fire():
+    def found(*indexes):
+        return [f.table for f in found_matview_without_unique_index(mat(indexes=list(indexes)))]
+
+    # a plain unique index allows REFRESH MATERIALIZED VIEW CONCURRENTLY
+    assert found(Index("ix_mv", ["x"], unique=True)) == []
+    assert found(Index("ix_mv", ["x", "y"], unique=True, include=["z"])) == []
+    # partial, expression and non-btree indexes (and non-unique ones) don't count
+    assert found(Index("ix_mv", ["x"], unique=True, where="x > 0")) == ["mv"]
+    assert found(Index("ix_mv", ["(lower(x))"], unique=True)) == ["mv"]
+    assert found(Index("ix_mv", ["x"], unique=True, method="hash")) == ["mv"]
+    assert found(Index("ix_mv", ["x"])) == ["mv"]
+    assert found() == ["mv"]
+    assert found_matview_without_unique_index(view("plain", ["users"])) == []
+
+
+def test_matview_without_unique_index_quotes_schema_qualified_name():
+    [f] = found_matview_without_unique_index(mat("reporting.mv"))
+    assert f.table == "reporting.mv"
+    assert f.suggestion.endswith('CREATE UNIQUE INDEX "ux_mv_columns" ON "reporting"."mv" (<columns>);')
 
 
 # --------------------------------------------------------------------------- snapshot

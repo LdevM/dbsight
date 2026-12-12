@@ -823,6 +823,34 @@ def rule_unread_materialized_view(ctx: Context) -> Iterable[Finding]:
         )
 
 
+def rule_matview_without_unique_index(ctx: Context) -> Iterable[Finding]:
+    """Materialized views that can't use ``REFRESH MATERIALIZED VIEW CONCURRENTLY``.
+    PostgreSQL requires a unique index over plain columns covering all rows: partial
+    and expression indexes don't count. Without one, every refresh takes an ACCESS
+    EXCLUSIVE lock and blocks every read of the view until it finishes."""
+    for v in ctx.views.values():
+        if not v.materialized:
+            continue
+        if any(ix.unique and ix.is_plain_btree and not ix.where and ix.columns
+               and all(not col.startswith("(") for col in ix.columns)
+               for ix in v.indexes):
+            continue
+        ix_name = f"ux_{v.id.rsplit('.', 1)[-1]}_columns"[:63]
+        yield Finding(
+            "matview-without-unique-index", "low", v.id,
+            f"Materialized view `{v.id}` can't refresh concurrently",
+            f"`{v.id}` has no unique index over plain columns covering all rows. Without "
+            "one, REFRESH MATERIALIZED VIEW CONCURRENTLY is rejected and a plain REFRESH "
+            "MATERIALIZED VIEW takes an ACCESS EXCLUSIVE lock, blocking every read of the "
+            "view until the refresh finishes. Partial and expression indexes don't count. "
+            "See https://www.postgresql.org/docs/current/sql-refreshmaterializedview.html",
+            f"-- pick columns that identify each row, then:\n"
+            f"CREATE UNIQUE INDEX {ctx.q(ix_name)} ON {ctx.q(v.id)} (<columns>);",
+            [v.id],
+            subject=v.id,
+        )
+
+
 def rule_circular_dependency(ctx: Context) -> Iterable[Finding]:
     for comp in strongly_connected(ctx.tables, ctx.declared):
         yield Finding(
@@ -911,6 +939,7 @@ RULES: list[Rule] = [
     rule_unused_index,
     rule_unread_table,
     rule_unread_materialized_view,
+    rule_matview_without_unique_index,
     rule_circular_dependency,
     rule_isolated_cluster,
     rule_hub_table,
@@ -982,6 +1011,11 @@ RULE_DOCS: dict[str, RuleDoc] = {
         "The database recorded no reads of these materialized views since statistics were last reset, "
         "but every REFRESH MATERIALIZED VIEW still recomputes them. Check scheduled jobs and reports "
         "(and read replicas, whose reads aren't counted here) before dropping one."),
+    "matview-without-unique-index": RuleDoc(
+        "Materialized views that can't refresh concurrently",
+        "Without a unique index over plain columns covering all rows, REFRESH MATERIALIZED VIEW "
+        "CONCURRENTLY is rejected and every refresh takes an ACCESS EXCLUSIVE lock that blocks reads "
+        "until it finishes. Partial and expression indexes don't count."),
     "circular-dependency": RuleDoc(
         "Circular references",
         "These tables reference each other in a cycle. Inserting, deleting, truncating and restoring "
@@ -1079,7 +1113,10 @@ def not_checked(schema: Schema, thresholds: Thresholds | None = None) -> dict[st
                f"(need {th.min_stats_days}, see min-stats-days)")
         out.update(dict.fromkeys(USAGE_RULES, why))
     if not schema.views_included:
-        out.setdefault("unread-materialized-view", "views were not read (--no-views or an old snapshot)")
+        why = "views were not read (--no-views or an old snapshot)"
+        out.setdefault("unread-materialized-view", why)
+        if schema.dialect == "postgresql":  # the only dialect whose materialized views dbsight reads
+            out.setdefault("matview-without-unique-index", why)
     if all(t.row_count is None for t in schema.tables):
         out["empty-table"] = "no row counts (tables never analyzed, or read with --no-stats)"
     return out

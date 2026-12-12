@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `matview-without-unique-index` rule: materialized views without a plain, non-partial unique index can't
+  use `REFRESH MATERIALIZED VIEW CONCURRENTLY`, so every refresh blocks readers with an `ACCESS EXCLUSIVE` lock.
+  Thanks @flaviomartil (#15).
 - PostgreSQL 16+: collect `last_idx_scan` / `last_seq_scan`. Table details show the date a table was last read
   and when an index was last scanned (relative age in the tooltip).
   Older servers and old snapshots keep working (`Index.last_scan` / `Table.last_read` are optional).
