@@ -454,6 +454,64 @@ def strongly_connected(table_ids: Iterable[str], edges: Iterable[Edge]) -> list[
 # --------------------------------------------------------------------------- #
 
 
+def _pk_candidate_index(t: Table) -> Index | None:
+    """A unique index that can become the primary key: plain b-tree, not partial,
+    no expression or INCLUDE parts, and every column NOT NULL (a unique index over
+    nullable columns still allows repeated NULLs, so it proves no uniqueness)."""
+    candidates = []
+    for ix in t.indexes:
+        if not ix.unique or ix.where is not None or not ix.is_plain_btree or ix.include:
+            continue
+        if not ix.columns or len(set(ix.columns)) != len(ix.columns):
+            continue
+        if any(c.startswith("(") for c in ix.columns):
+            continue
+        cols = [t.column(c) for c in ix.columns]
+        if any(c is None or c.nullable for c in cols):
+            continue
+        candidates.append(ix)
+    return min(candidates, key=lambda ix: len(ix.columns), default=None)
+
+
+def _pk_suggestion(ctx: Context, t: Table) -> str:
+    """Runnable SQL that gives ``t`` a primary key: promote a unique NOT NULL
+    column set (on PostgreSQL, using its index), else a NOT NULL ``id`` column,
+    else add a surrogate ``id``."""
+    ix = _pk_candidate_index(t)
+    if ix is not None:
+        if ctx.dialect == "postgresql" and ix.name:
+            return f"ALTER TABLE {ctx.q(t.id)} ADD PRIMARY KEY USING INDEX {ctx.q(ix.name)};"
+        cols = ", ".join(ctx.q(c) for c in ix.columns)
+        return f"ALTER TABLE {ctx.q(t.id)} ADD PRIMARY KEY ({cols});"
+    id_col = next((c for c in t.columns if c.name.lower() == "id"), None)
+    if id_col is not None and not id_col.nullable:
+        return f"ALTER TABLE {ctx.q(t.id)} ADD PRIMARY KEY ({ctx.q(id_col.name)});"
+    if id_col is not None:
+        # An existing nullable id: adding a new id column would clash with it, so
+        # make this one the key instead, once its NULLs and duplicates are gone.
+        check = f"-- check {ctx.q(id_col.name)} for NULLs and duplicates first"
+        if _is_mysql(ctx.dialect):
+            set_not_null = (f"ALTER TABLE {ctx.q(t.id)} MODIFY COLUMN {ctx.q(id_col.name)} "
+                            f"{id_col.type or 'BIGINT'} NOT NULL;")
+        elif ctx.dialect == "mssql":
+            set_not_null = (f"ALTER TABLE {ctx.q(t.id)} ALTER COLUMN {ctx.q(id_col.name)} "
+                            f"{id_col.type or 'BIGINT'} NOT NULL;")
+        else:
+            set_not_null = f"ALTER TABLE {ctx.q(t.id)} ALTER COLUMN {ctx.q(id_col.name)} SET NOT NULL;"
+        return (f"{check}\n{set_not_null}\n"
+                f"ALTER TABLE {ctx.q(t.id)} ADD PRIMARY KEY ({ctx.q(id_col.name)});")
+    if _is_mysql(ctx.dialect):
+        coldef = "bigint AUTO_INCREMENT PRIMARY KEY"
+    elif ctx.dialect == "sqlite":
+        coldef = "INTEGER PRIMARY KEY"
+    elif ctx.dialect == "mssql":
+        coldef = "bigint IDENTITY(1,1) PRIMARY KEY"
+    else:
+        coldef = "bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
+    return ("-- if a natural key is preferred, check it for duplicates first\n"
+            f"ALTER TABLE {ctx.q(t.id)} ADD COLUMN {ctx.q('id')} {coldef};")
+
+
 def rule_no_primary_key(ctx: Context) -> Iterable[Finding]:
     for t in ctx.schema.tables:
         if not t.primary_key:
@@ -463,7 +521,7 @@ def rule_no_primary_key(ctx: Context) -> Iterable[Finding]:
                 "Without a primary key rows can't be uniquely identified: duplicates "
                 "creep in, updates/deletes by row are unreliable, and logical "
                 "replication and many ORMs won't work on this table.",
-                f"ALTER TABLE {ctx.q(t.id)} ADD PRIMARY KEY (<column>);",
+                _pk_suggestion(ctx, t),
                 [t.id],
                 facts=_rows(t),
             )
@@ -1107,7 +1165,7 @@ def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[st
     produced = [f for rule in rules for f in rule(ctx)]
     if schema.dialect == "sqlite":
         for f in produced:
-            if f.suggestion and re.search(r"ADD PRIMARY KEY|ADD CONSTRAINT|ALTER COLUMN", f.suggestion):
+            if f.suggestion and re.search(r"ADD PRIMARY KEY|ADD COLUMN[^;\n]*PRIMARY KEY|ADD CONSTRAINT|ALTER COLUMN", f.suggestion):
                 f.suggestion = "-- SQLite: apply by recreating the table (sqlite.org/lang_altertable.html)\n" + f.suggestion
 
     order = {s: i for i, s in enumerate(SEVERITIES)}

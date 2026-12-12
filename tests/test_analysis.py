@@ -76,6 +76,84 @@ def test_sqlite_suggestions_are_annotated(demo_report):
     assert f.suggestion.startswith("-- SQLite")
 
 
+def test_demo_no_pk_suggestions_have_no_placeholder(demo_report):
+    found = rules_for(demo_report, "no-primary-key")
+    assert {f.table for f in found} == {"audit_log", "import_tmp"}
+    for f in found:  # neither demo table has a usable candidate: a surrogate key
+        assert "<column>" not in f.suggestion
+        assert 'ADD COLUMN "id" INTEGER PRIMARY KEY;' in f.suggestion
+
+
+def _pk_suggestion(table, dialect="postgresql"):
+    report = analyze(Schema(dialect=dialect, tables=[table]))
+    return next(f.suggestion for f in report.findings if f.rule == "no-primary-key")
+
+
+def _no_pk_table(cols, indexes=()):
+    return Table(name="t", columns=cols, indexes=list(indexes))
+
+
+def test_no_pk_suggestion_uses_unique_not_null_index():
+    code = [Column("code", "TEXT", nullable=False)]
+    ix = Index("u_t_code", ["code"], unique=True)
+    assert _pk_suggestion(_no_pk_table(code, [ix])) == \
+        'ALTER TABLE "t" ADD PRIMARY KEY USING INDEX "u_t_code";'
+    assert _pk_suggestion(_no_pk_table(code, [Index(None, ["code"], unique=True)])) == \
+        'ALTER TABLE "t" ADD PRIMARY KEY ("code");'
+    assert _pk_suggestion(_no_pk_table(code, [ix]), dialect="mysql") == \
+        "ALTER TABLE `t` ADD PRIMARY KEY (`code`);"
+    pair = [Column("a", "INTEGER", nullable=False), Column("b", "INTEGER", nullable=False)]
+    assert _pk_suggestion(_no_pk_table(pair, [Index("u_ab", ["a", "b"], unique=True)]), dialect="mysql") == \
+        "ALTER TABLE `t` ADD PRIMARY KEY (`a`, `b`);"
+
+
+def test_no_pk_suggestion_skips_indexes_that_cannot_be_pk():
+    code = [Column("code", "TEXT", nullable=False)]
+    bad = [
+        _no_pk_table([Column("code", "TEXT", nullable=True)], [Index("u", ["code"], unique=True)]),
+        _no_pk_table(code, [Index("u", ["code"], unique=True, where="code IS NOT NULL")]),
+        _no_pk_table(code, [Index("u", ["(lower(code))"], unique=True)]),
+        _no_pk_table(code, [Index("u", ["code"], unique=True, method="gin")]),
+        _no_pk_table([*code, Column("other", "TEXT", nullable=False)],
+                     [Index("u", ["code"], unique=True, include=["other"])]),
+    ]
+    for t in bad:
+        suggestion = _pk_suggestion(t)
+        assert "USING INDEX" not in suggestion and 'PRIMARY KEY ("code")' not in suggestion
+        assert "GENERATED ALWAYS AS IDENTITY" in suggestion  # falls through to a surrogate
+
+
+def test_no_pk_suggestion_uses_not_null_id():
+    t = _no_pk_table([Column("id", "INTEGER", nullable=False), Column("name", "TEXT")])
+    assert _pk_suggestion(t) == 'ALTER TABLE "t" ADD PRIMARY KEY ("id");'
+    assert _pk_suggestion(t, dialect="mysql") == "ALTER TABLE `t` ADD PRIMARY KEY (`id`);"
+
+
+def test_no_pk_suggestion_makes_nullable_id_not_null_first():
+    t = _no_pk_table([Column("id", "INTEGER", nullable=True)])
+    assert _pk_suggestion(t) == (
+        '-- check "id" for NULLs and duplicates first\n'
+        'ALTER TABLE "t" ALTER COLUMN "id" SET NOT NULL;\n'
+        'ALTER TABLE "t" ADD PRIMARY KEY ("id");')
+    assert _pk_suggestion(t, dialect="mysql") == (
+        "-- check `id` for NULLs and duplicates first\n"
+        "ALTER TABLE `t` MODIFY COLUMN `id` INTEGER NOT NULL;\n"
+        "ALTER TABLE `t` ADD PRIMARY KEY (`id`);")
+
+
+def test_no_pk_suggestion_adds_surrogate_key():
+    t = _no_pk_table([Column("name", "TEXT")])
+    assert _pk_suggestion(t) == (
+        "-- if a natural key is preferred, check it for duplicates first\n"
+        'ALTER TABLE "t" ADD COLUMN "id" bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY;')
+    assert _pk_suggestion(t, dialect="mysql") == (
+        "-- if a natural key is preferred, check it for duplicates first\n"
+        "ALTER TABLE `t` ADD COLUMN `id` bigint AUTO_INCREMENT PRIMARY KEY;")
+    sqlite = _pk_suggestion(t, dialect="sqlite")
+    assert sqlite.startswith("-- SQLite: apply by recreating the table")
+    assert 'ADD COLUMN "id" INTEGER PRIMARY KEY;' in sqlite
+
+
 # ----------------------------------------------------------------- unit rules
 
 
