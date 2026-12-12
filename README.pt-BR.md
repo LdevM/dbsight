@@ -568,14 +568,29 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
 - [x] **Ignorar achados pelo id + arquivo de baseline**: `[[ignore]] id = "F-mpqt2"` com um motivo, e
   `dbsight baseline` para aceitar os achados atuais como dívida conhecida, assim o `--fail-on` só conta os novos;
   entradas obsoletas são avisadas (`--fail-on-stale`, `dbsight baseline --prune`)
+- [ ] **Regras mais precisas** (da comparação do dbsight com uma auditoria em SQL puro de um banco de
+  produção): `fk-without-index` menos ruidoso (tamanho e atividade da tabela pai, colunas de auditoria como `*_by`),
+  sem `unused-index` em tabelas pequenas demais para qualquer índice ser usado, uma correção em vez de duas
+  contraditórias quando um índice parcial não usado começa pelas colunas da FK, uma correção de `no-primary-key`
+  que roda de verdade, e um `orphan-table` mais brando para tabelas isoladas em uso ativo
+- [ ] **Somente leitura garantido**: toda transação aberta como `READ ONLY` (os poolers de conexão descartam
+  `default_transaction_read_only`), arquivos SQLite abertos só para leitura
 - [ ] Imagem Docker
 - [ ] **Supabase**: conectar com a connection string do projeto (direta ou pooler), tratar os schemas
-  internos (`auth`, `storage`, `realtime`...) e mostrar as políticas de Row Level Security nos detalhes da tabela
+  internos (`auth`, `storage`, `realtime`...), mostrar as políticas de Row Level Security nos detalhes da tabela
+  e inferir ligações de `user_id` / `*_by` com `auth.users` ou `profiles`
 - [ ] **Functions, procedures e triggers**: listar, ligar às tabelas que elas usam e mostrar número de
   chamadas e tempo (`pg_stat_user_functions`)
 - [ ] **Supabase Edge Functions**: inventário e estatísticas de invocações/erros pela Management API do Supabase
 - [ ] **Análises de segurança**: tabelas expostas sem Row Level Security, funções `SECURITY DEFINER` sem
   `search_path` fixo, permissões amplas para `PUBLIC`/`anon`, colunas que parecem segredos em texto puro
+- [ ] **Saúde das tabelas**: linhas mortas e inchaço (tabelas, índices, TOAST), tabelas que nunca passaram
+  por VACUUM ou ANALYZE, updates que não podem ser HOT porque mudam uma coluna indexada, tabelas lidas
+  sempre por varredura completa
+- [ ] **Carga de queries** (`pg_stat_statements`): queries mais lentas e tempo gasto por tabela, ligados ao
+  grafo, e sugestões de índice para filtros e ordenações que não são chaves estrangeiras
+- [ ] **Desempenho de RLS e Realtime no Supabase**: políticas que chamam `auth.uid()` ou uma função a cada
+  linha, funções de política que varrem outras tabelas, tabelas publicadas no Realtime com `REPLICA IDENTITY FULL`
 - [ ] **Servidor MCP**: deixar agentes de IA consultarem diretamente o schema, os achados e as dependências das views
 
 ## Uso de IA
