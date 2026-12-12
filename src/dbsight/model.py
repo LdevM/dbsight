@@ -45,6 +45,9 @@ class Index:
     scans: int | None = None
     # Size on disk in bytes. None when unknown (no statistics or no permission to read them).
     size_bytes: int | None = None
+    # ISO timestamp of the last scan (PostgreSQL 16+). None on older servers,
+    # when unknown, or when the index was never scanned.
+    last_scan: str | None = None
 
     @property
     def is_plain_btree(self) -> bool:
@@ -64,6 +67,9 @@ class Table:
     activity: int | None = None
     # The reads part of ``activity``: sequential + index scans (PostgreSQL only).
     reads: int | None = None
+    # ISO timestamp of the last read, seq or index scan (PostgreSQL 16+). None on
+    # older servers, when unknown, or when the table was never read.
+    last_read: str | None = None
     comment: str | None = None
     # Size on disk in bytes: everything (data, indexes, TOAST) and the indexes alone.
     total_bytes: int | None = None
@@ -155,6 +161,7 @@ class Schema:
                     row_count=t.get("row_count"),
                     activity=t.get("activity"),
                     reads=t.get("reads"),
+                    last_read=t.get("last_read"),
                     comment=t.get("comment"),
                     total_bytes=t.get("total_bytes"),
                     index_bytes=t.get("index_bytes"),

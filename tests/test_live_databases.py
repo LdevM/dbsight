@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -181,6 +182,36 @@ def _run(url: str, statements: list[str]) -> None:
         for stmt in statements:
             conn.execute(text(stmt))
     engine.dispose()
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_last_used_timestamps(dialect):
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    _load_fixture(url)
+    if dialect == "postgresql":
+        # Force one index scan and one sequential scan, then flush the counters.
+        _run(url, [
+            "SET enable_seqscan = off",
+            "SELECT name FROM products WHERE name = 'nonexistent'",
+            "RESET enable_seqscan",
+            "SELECT COUNT(*) FROM products",
+            "SELECT pg_stat_force_next_flush()",
+        ])
+
+    schema = introspect(url)
+    products = schema.table("products")
+    [ix] = [ix for ix in products.indexes if ix.name == "ix_products_name"]
+    if dialect == "postgresql":  # last_*_scan columns exist from PostgreSQL 16 on
+        assert isinstance(ix.last_scan, str) and isinstance(products.last_read, str)
+        scanned = datetime.fromisoformat(ix.last_scan)
+        read = datetime.fromisoformat(products.last_read)
+        assert scanned <= read <= datetime.now(timezone.utc)
+        assert (datetime.now(timezone.utc) - read).total_seconds() < 3600
+    else:
+        assert ix.last_scan is None and products.last_read is None
+    assert schema.notes == []
 
 
 @pytest.mark.parametrize("dialect", list(TARGETS))
