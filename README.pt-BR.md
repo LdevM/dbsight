@@ -250,6 +250,9 @@ O que dá para fazer nele:
 - **Tamanho dos nós**: por conexões (padrão), tamanho em disco ou número de linhas (os dois em escala logarítmica, para uma tabela enorme não achatar as outras).
 - **Filtros**: mostrar/esconder relações inferidas, tabelas órfãs e views, ou só tabelas com problemas.
 - **Clicar num problema** na lateral destaca todas as tabelas envolvidas.
+- **Problemas agrupados** por severidade (padrão), regra ou tabela, em grupos recolhíveis. Como no relatório do
+  terminal, uma regra que dispara 2+ vezes numa severidade vira um grupo (passe o mouse para ver a explicação), e
+  ◎ destaca todas as tabelas de um grupo.
 - **Links diretos**: `dbsight.html#table=orders` abre com `orders` selecionada. Útil em tickets.
 - **Exportar PNG** do grafo inteiro.
 

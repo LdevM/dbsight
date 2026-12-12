@@ -308,3 +308,14 @@ def test_cli_diff_layout_options(demo_db, tmp_path, capsys):
                  "--explain", "all", "--no-config"]) == 0
     with pytest.raises(SystemExit):
         main(["diff", str(snap), str(demo_db), "--group-by", "rule"])  # report only
+
+
+def test_html_groups_the_issues_sidebar(demo_report):
+    from dbsight.render import html_payload, to_html
+    payload = html_payload(demo_report)
+    assert payload["rules"]["fk-without-index"]["summary"] == "Foreign keys without an index"
+    assert all("subject" in f and "facts" in f for f in payload["findings"])
+    html = to_html(demo_report)
+    for mode in ("severity", "rule", "table"):
+        assert f'data-g="{mode}"' in html
+    assert "Several tables" in html and 'class="hl"' in html

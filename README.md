@@ -247,6 +247,9 @@ What you can do in it:
 - **Node size**: by connections (default), size on disk or row count (both on a log scale, so one huge table doesn't flatten the rest).
 - **Filters**: show/hide inferred relations, orphan tables and views, or only tables with issues.
 - **Click an issue** in the sidebar to highlight every table it involves.
+- **Issues grouped** by severity (default), rule or table, in collapsible groups. Like the terminal report, a
+  rule that fires 2+ times in a severity is one group (hover it for the explanation), and ◎ highlights every
+  table of a group.
 - **Deep links**: `dbsight.html#table=orders` opens with `orders` selected. Handy in tickets.
 - **Export PNG** of the whole graph.
 

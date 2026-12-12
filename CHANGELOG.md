@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
   the rest of the file; the command line wins.
 - `dbsight diff` folds new and resolved findings the same way (Markdown keeps one collapsed block per rule, so
   PR comments stay short) and takes `--explain`, `--min-severity` and `--fold/--no-fold`.
+- The HTML issues sidebar groups findings by severity (default), rule or table, in collapsible groups that
+  remember whether they are open. A rule that fires 2+ times in a severity is one group with its explanation as
+  the tooltip; ◎ highlights every table of a group.
 - Findings have a short `subject` (e.g. `orders(user_id)`) and `facts` (what only this finding says, e.g.
   `~9,000 rows`), and each rule a generic text (`RULE_DOCS`). JSON reports and diffs add a `rules` map with
   the text of the rules that fired; otherwise JSON is unchanged and ignores the layout options.
