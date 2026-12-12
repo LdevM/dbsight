@@ -1,5 +1,3 @@
-from datetime import datetime, timedelta, timezone
-
 from conftest import rules_for
 
 from dbsight.analysis import Edge, analyze, connected_components, strongly_connected
@@ -319,28 +317,23 @@ def test_usage_stats_roundtrip():
     assert back.stats_days == 12.5 and back.tables[0].reads == 3 and back.tables[0].indexes[0].scans == 4
 
 
-def _ago(days):
-    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-
-
-def test_findings_mention_when_something_was_last_used():
-    ix = Index("ix_orders_status", ["status"], scans=0, last_scan=_ago(94))
+def test_findings_do_not_claim_when_something_was_last_used():
+    # unused-index only fires at scans == 0, so last_scan is always NULL there;
+    # falling back to the table's last_read would misattribute it to the index.
+    # unread-table likewise has no last-read time. Timestamps are shown in the
+    # HTML details panel only, never in finding text.
+    ix = Index("ix_orders_status", ["status"], scans=0)
     t = _used(tbl("orders", cols=("id", "status"), indexes=[ix]), reads=900)
+    t.last_read = "2026-01-01T03:04:05+00:00"
     [f] = _findings(Schema(tables=[t], dialect="postgresql", stats_days=40), "unused-index")
-    assert "last used 94 days ago" in f.detail
+    assert "last used" not in f.detail
 
-    ix.last_scan = None
-    t.last_read = _ago(3)
+    ix.last_scan = "2026-01-02T03:04:05+00:00"
     [f] = _findings(Schema(tables=[t], dialect="postgresql", stats_days=40), "unused-index")
-    assert "last used 3 days ago" in f.detail
+    assert "last used" not in f.detail
 
     events = _used(tbl("events", rows=5_000), 0, 1_200)
-    events.last_read = _ago(94)
-    [f] = _findings(Schema(tables=[events], dialect="postgresql", stats_days=30), "unread-table")
-    assert "last used 94 days ago" in f.detail
-
-    # No timestamps: the findings keep their old wording (older PostgreSQL, MySQL, SQLite).
-    events.last_read = None
+    events.last_read = "2026-01-01T03:04:05+00:00"
     [f] = _findings(Schema(tables=[events], dialect="postgresql", stats_days=30), "unread-table")
     assert "last used" not in f.detail
 

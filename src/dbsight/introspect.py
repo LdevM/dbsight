@@ -475,11 +475,7 @@ def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
     matviews = [v for v in schema.views if v.materialized]
     nsps = sorted({t.schema or default_schema for t in [*schema.tables, *matviews]})
     # last_*_scan columns only exist on PostgreSQL 16+: older servers select NULL.
-    try:
-        has_scan_times = int(conn.execute(text("SHOW server_version_num")).scalar()) >= 160000
-    except Exception:
-        conn.rollback()
-        has_scan_times = False
+    has_scan_times = (conn.dialect.server_version_info or (0,)) >= (16,)
     last_read = "GREATEST(s.last_seq_scan, s.last_idx_scan)" if has_scan_times else "NULL"
     # reltuples is -1 until the table is first analyzed. n_live_tup is only a
     # fallback when positive: it reads 0 after a statistics reset even for
