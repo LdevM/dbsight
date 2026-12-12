@@ -94,12 +94,13 @@ def test_verbose_explains_once_and_gives_one_script(report):
     why = RULE_DOCS["fk-without-index"].why
     assert text.count(why) == 1  # medium and low blocks of the same rule: said once
     # every finding has a fix: the script is the list, each fix ends with its facts
-    assert 'CREATE INDEX "ix_big0_user_id" ON "big0" ("user_id");  -- references users, ~10,000 rows' in text
+    assert re.search(r'CREATE INDEX "ix_big0_user_id" ON "big0" \("user_id"\);  -- F-[0-9a-z]{5}: '
+                     r'references users, ~10,000 rows', text)
     assert "- big0(user_id)" not in text
     script = text.split(why)[1].split("\n\n")[0]
     assert script.count("CREATE INDEX") == 6
     isolated = text.split("Isolated tables (2)")[1]  # no SQL fix: a list of items
-    assert "- nopk_a: ~5 rows" in isolated
+    assert re.search(r"- nopk_a \(F-[0-9a-z]{5}\): ~5 rows", isolated)
 
 
 def test_no_fold_is_the_old_format(report):
@@ -138,7 +139,7 @@ def test_group_by_rule_puts_every_severity_of_a_rule_together(report):
     assert "    LOW    small0(user_id), small1(user_id)" in text
     md = to_markdown(report, ReportOptions(group_by="rule", top=0))
     assert "## Foreign keys without an index · `fk-without-index` (8)" in md
-    assert "- 🟡 `small0(user_id)`: references `users`, ~10 rows" in md
+    assert re.search(r"- 🟡 `small0\(user_id\)` \(F-[0-9a-z]{5}\): references `users`, ~10 rows", md)
 
 
 def test_group_by_table_explains_rules_at_the_end(demo_report):

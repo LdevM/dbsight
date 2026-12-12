@@ -4,6 +4,7 @@
     dbsight report   URL   -> findings in the terminal / Markdown / JSON (CI friendly)
     dbsight export   URL   -> Mermaid, Graphviz DOT, JSON report or schema snapshot
     dbsight diff OLD NEW   -> what changed between two schemas, and which findings it brought
+    dbsight context  URL   -> compact Markdown for AI assistants (schema, findings, caveats)
     dbsight init           -> write a starter dbsight.toml
     dbsight demo           -> try it on a bundled sample database
 """
@@ -22,6 +23,7 @@ from pathlib import Path
 from . import __version__
 from .analysis import RULE_NAMES, SEVERITIES, Ignore, analyze
 from .config import CONFIG_FILE, Config, ConfigError, init_text, resolve_config
+from .context import DEFAULT_DEPTH, ContextOptions, estimate_tokens, to_context, unmatched_focus
 from .diff import STATS_RULES, diff, exclude_tables, without_views
 from .introspect import IntrospectionError, introspect
 from .model import Schema
@@ -274,6 +276,41 @@ def cmd_diff(args) -> int:
     return 1 if _fails(result.new_findings, args.fail_on) else 0
 
 
+def _source(source: str | None) -> str:
+    """How the schema was read, for the context's header. Never the URL."""
+    source = source or os.environ.get("DATABASE_URL") or ""
+    if "://" not in source and Path(source).suffix.lower() == ".json":
+        return f"snapshot file ({Path(source).name})"
+    from datetime import date
+    return f"live database read on {date.today().isoformat()}"
+
+
+def cmd_context(args) -> int:
+    cfg: Config = args.cfg
+    schema = exclude_tables(load_schema(args.url, args), args.exclude or [])
+    report = _analyze(schema, args)
+    focus = tuple(args.focus or ())
+    missing = unmatched_focus(report, focus)
+    if missing:
+        raise SystemExit(f"error: --focus {', '.join(missing)}: no table or view matches")
+    if args.depth is not None and not focus:
+        print("warning: --depth only applies with --focus", file=sys.stderr)
+    def pick(cli, conf, default):
+        return next((v for v in (cli, conf) if v is not None), default)
+    opts = ContextOptions(
+        focus=focus,
+        depth=pick(args.depth, cfg.context_depth, DEFAULT_DEPTH),
+        full=pick(args.full, cfg.context_full, False),
+        max_tokens=pick(args.max_tokens, cfg.context_max_tokens, 0) or None,
+        source=_source(args.url),
+        exclude=tuple(args.exclude or ()),
+    )
+    text = to_context(report, opts)
+    _write(text, args.output)
+    print(f"context: ~{estimate_tokens(text):,} tokens (characters / 4)", file=sys.stderr)
+    return 0
+
+
 def cmd_demo(args) -> int:
     from .demo import build_demo_db
 
@@ -306,6 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
                "  dbsight report $DATABASE_URL --fail-on high      # in CI\n"
                "  dbsight export app.db -f mermaid -o schema.md\n"
                "  dbsight diff schema.json $DATABASE_URL -f markdown --fail-on high\n"
+               "  dbsight context $DATABASE_URL --focus orders | pbcopy  # for an AI assistant\n"
                "  dbsight init                                     # starter dbsight.toml",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -358,6 +396,24 @@ def build_parser() -> argparse.ArgumentParser:
                          "not migrations")
     _layout_args(df, report=False)
     df.set_defaults(func=cmd_diff)
+
+    c = sub.add_parser("context", help="compact Markdown about the database for AI assistants",
+                       description="Print what an AI assistant needs to answer questions about the database: "
+                       "one line per table (columns, keys, relations, indexes, rows, size, reads), views, "
+                       "findings with stable ids and SQL fixes, and caveats (statistics age, what wasn't "
+                       "checked or was left out). Never includes connection details or row values.")
+    _common(c)
+    c.add_argument("-o", "--output", help="write to a file instead of stdout")
+    c.add_argument("--focus", action="append", metavar="GLOB",
+                   help="only these tables or views and their neighbours (repeatable), e.g. --focus 'order*'")
+    c.add_argument("--depth", type=_top, metavar="N",
+                   help=f"relationship hops around --focus tables, both directions (default: {DEFAULT_DEPTH})")
+    c.add_argument("--full", action=argparse.BooleanOptionalAction, default=None,
+                   help="also column defaults and comments, ON DELETE, index names and scans, view SQL")
+    c.add_argument("--max-tokens", type=_top, metavar="N",
+                   help="shorten to about N tokens: SQL, info findings, explanations, types and columns "
+                        "go first, tables last (default: no limit)")
+    c.set_defaults(func=cmd_context)
 
     i = sub.add_parser("init", help=f"write a starter {CONFIG_FILE} with every option commented out")
     i.add_argument("-o", "--output", default=CONFIG_FILE, help=f"file to write (default: {CONFIG_FILE})")
