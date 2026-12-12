@@ -155,5 +155,19 @@ we ask is the same as for any contribution, with a little extra care:
 - For UI changes, attach a screenshot or a short GIF.
 - Write commit messages in the imperative ("Add unused-index rule"), in English or Portuguese.
 
+## What to expect from a review
+
+- **A first reply within 24 hours** on new pull requests and issues (a review, a question, or at least
+  "thanks, looking at it"). If we miss that, a friendly ping on the PR is welcome.
+- **CI on your first PR** waits for a maintainer to approve the run (a GitHub rule for first-time
+  contributors); we do that with the first reply.
+- **Clear comments**: each one says whether it blocks the merge (`issue (blocking):`) or is just an idea
+  (`suggestion (non-blocking):`, `nit:`). Anything not marked blocking can be left for later.
+- **Help to finish**: if `main` moved under your PR or only a small fix is missing, we can push it to your
+  branch ourselves (keep "Allow edits by maintainers" on); your authorship stays.
+- **Severity changes and new rules** are agreed in the issue before the code, so nobody spends time on an
+  approach that won't be merged.
+- **Credit**: merged contributions are thanked by name in the CHANGELOG and the release notes.
+
 By contributing you agree that your work is licensed under the project's [MIT license](LICENSE),
 and to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
