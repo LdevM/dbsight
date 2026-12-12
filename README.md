@@ -602,7 +602,7 @@ adding a rule takes one function and one test.
 
 Thanks to everyone who has contributed to dbsight:
 
-- [@flaviomartil](https://github.com/flaviomartil): when tables and indexes were last used, on PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16))
+- [@flaviomartil](https://github.com/flaviomartil): when tables and indexes were last used, on PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16)); the `matview-without-unique-index` rule ([#15](https://github.com/LdevM/dbsight/pull/15))
 
 ## License
 

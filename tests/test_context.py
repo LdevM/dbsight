@@ -102,13 +102,15 @@ def test_ignored_findings_keep_their_id():
 
 def test_rules_without_data_are_reported_as_not_checked():
     r = analyze(shop())
-    assert set(r.not_checked) == {"unused-index", "unread-table", "unread-materialized-view"}
+    assert set(r.not_checked) == {"unused-index", "unread-table", "unread-materialized-view",
+                                  "matview-without-unique-index"}
     s = shop()
     for t in s.tables:
         t.reads, t.activity = 5, 5
     s.stats_days, s.views_included = 2, True
     r = analyze(s, thresholds=Thresholds(min_stats_days=7))
     assert "2 days" in r.not_checked["unused-index"] and "unread-materialized-view" in r.not_checked
+    assert "matview-without-unique-index" not in r.not_checked  # views were read
     s.stats_days = 30
     assert analyze(s).not_checked == {}
     assert json.loads(to_json(r))["not_checked"] == r.not_checked
@@ -223,7 +225,7 @@ def test_caveats_without_statistics(demo_report):
     assert "No usage statistics" in text and "Don't conclude" in text
     assert "Row counts are exact" in text
     assert "Not checked: unused-index, unread-table, unread-materialized-view." in text
-    assert "Checked, nothing found: empty-table, wide-table." in text
+    assert "Checked, nothing found: empty-table, matview-without-unique-index, wide-table." in text
     assert "doesn't see queries" in text
 
 
