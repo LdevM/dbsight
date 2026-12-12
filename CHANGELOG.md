@@ -10,7 +10,77 @@ All notable changes to this project are documented here. The format follows
 
 - `matview-without-unique-index` rule: materialized views without a plain, non-partial unique index can't
   use `REFRESH MATERIALIZED VIEW CONCURRENTLY`, so every refresh blocks readers with an `ACCESS EXCLUSIVE` lock.
+  Thanks @flaviomartil (#15).
+- PostgreSQL 16+: collect `last_idx_scan` / `last_seq_scan`. Table details show the date a table was last read
+  and when an index was last scanned (relative age in the tooltip).
+  Older servers and old snapshots keep working (`Index.last_scan` / `Table.last_read` are optional).
+  Thanks @flaviomartil (#16).
+
+## [0.3.0] - 2026-12-12
+
+### Added
+
 - Live demo on GitHub Pages (https://ldevm.github.io/dbsight/), rebuilt on every release by `.github/workflows/pages.yml`.
+- Reports that scale to big schemas. In text and Markdown, a rule that fires 2+ times at a severity is folded
+  into one block: without `-v` one line plus the list of tables; with `-v` the explanation once, then one SQL script to
+  copy where each fix ends with what is specific to it as a comment (findings without a fix are listed with
+  it instead; a comment all fixes share is said once).
+  `--no-fold` brings back one entry per finding.
+- A "start here" list at the top of `report`: the 5 fixes to make first, as a suggestion (worst severity,
+  then findings with a SQL fix, then the biggest tables by size, rows and reads). Info findings and fixes that
+  drop something are left out, at most 2 per rule. `--top N` changes the size, `--top 0` hides it.
+- `report --group-by severity|rule|table`. By table, the rules are explained once at the end; findings about
+  several tables (`circular-dependency`, `isolated-cluster`) get their own group.
+- `--explain RULE` (repeatable, comma separated, `all` = `-v`) explains and shows the SQL fix of some rules only.
+- `--min-severity SEVERITY` hides less severe findings from text and Markdown; a `Hidden:` line still counts
+  them, and `--fail-on` still sees them.
+- `[report]` section in `dbsight.toml` (`group-by`, `top`, `explain`, `min-severity`, `fold`), validated like
+  the rest of the file; the command line wins.
+- `dbsight diff` folds new and resolved findings the same way (Markdown keeps one collapsed block per rule, so
+  PR comments stay short) and takes `--explain`, `--min-severity` and `--fold/--no-fold`.
+- The HTML issues sidebar groups findings by severity (default), rule or table, in collapsible groups that
+  remember whether they are open. A rule that fires 2+ times in a severity is one group with its explanation as
+  the tooltip; ◎ highlights every table of a group.
+- Findings have a short `subject` (e.g. `orders(user_id)`) and `facts` (what only this finding says, e.g.
+  `~9,000 rows`), and each rule a generic text (`RULE_DOCS`). JSON reports and diffs add a `rules` map with
+  the text of the rules that fired; otherwise JSON is unchanged and ignores the layout options.
+- `dbsight context [URL]`: compact Markdown about the database for AI assistants (Claude, Cursor, ChatGPT…),
+  to stdout or `-o FILE`, from a live database or a snapshot, honoring the config, `-s`, `-x` and `--ignore`.
+  Caveats first (statistics age or unknown, estimated row counts, rules not checked and why, rules checked with
+  nothing found, introspection notes, what was excluded, ignored or left out, what dbsight can't see), then one
+  line per table (columns, types, NOT NULL, keys, foreign and inferred relations, indexes, rows, size, reads),
+  views with what they read, and the findings by rule with their ids and SQL fixes as one annotated script.
+  `--focus GLOB` + `--depth N` send only part of the database (neighbours in both directions, views reading
+  them, the rest named and its findings counted); `--full` adds defaults, column comments, `ON DELETE`, index
+  names and scans, and view SQL; `--max-tokens N` drops detail step by step (SQL, info findings, explanations,
+  types, then columns of the least used tables) and never drops a table. Never includes the connection URL,
+  credentials or row values. On a 120-table production database: ~17k tokens, against ~160k for the JSON.
+- `[context]` section in `dbsight.toml` (`depth`, `full`, `max-tokens`), validated like the rest of the file.
+- Stable finding ids (`F-mpqt2`): a hash of the rule, the table and the subject, so they stay the same between
+  runs, snapshots and live reads, and when statistics or unrelated tables change. Shown in `report` and `diff`
+  (text and Markdown) wherever a finding has its own line, at the end of each fix in `-v` scripts, and as `id` in
+  JSON findings and ignored findings.
+- JSON reports have `not_checked`: the rules that couldn't run on this schema and why (no usage statistics,
+  statistics younger than `min-stats-days`, views not read, no row counts).
+- `[[ignore]]` entries can name findings by id: `id = "F-mpqt2"` or `ids = [...]`, with a required `reason`
+  (and no `rule`/`tables`). Only that finding is hidden, a new problem on the same table still shows up. An id may
+  be the short form of an id that grew longer after a clash; an id that now matches two findings is an error.
+- `dbsight baseline [URL]`: writes every current finding to `dbsight-baseline.json` (`-o FILE`, or `baseline` in
+  the config) to commit. One entry per finding (id, rule, severity, table, subject, optional hand-written
+  `reason`), sorted, without statistics or dates: the same file from two runs and from a snapshot or the live
+  database. Running it again adds new findings and keeps reasons; `--prune` removes stale entries.
+- `--baseline FILE` / `--no-baseline` for `report`, `diff`, `context`, `html` and `export`, and `baseline = "..."`
+  in `dbsight.toml` (relative to the file). Findings in the baseline are matched by rule, table and subject (not
+  by id alone) and listed as accepted known debt: `Accepted: N findings …` in text, a folded section in Markdown,
+  `accepted` in JSON, an "Accepted" group in the HTML, a line with ids and reasons in `dbsight context`.
+  `--fail-on` doesn't count them; a finding that got more severe than its entry counts again, marked
+  `was low in the baseline`. `dbsight diff` lists new findings the baseline accepts as accepted, not new.
+- Stale entries: baseline entries and `[[ignore]]` ids that no longer match any finding are reported (text,
+  Markdown, JSON `stale`, HTML, a warning on stderr for `html`, `context` and `export`). Entries a run can't
+  check (rule not run or without statistics, table excluded with `-x`, schema not read) are never called stale.
+  `report --fail-on-stale` / `fail-on-stale = true` exits with 1 when there are stale entries.
+- HTML: finding ids in the details, a **Copy [[ignore]]** button on each finding, and accepted and ignored
+  findings listed greyed in the table's details.
 
 ## [0.2.0] - 2026-12-11
 

@@ -5,15 +5,37 @@ from __future__ import annotations
 
 import json
 import re
+import textwrap
 from collections import defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from importlib import resources
 from typing import TYPE_CHECKING
 
 from . import REPO_URL, __version__
-from .analysis import SEVERITIES, Finding, IgnoredFinding, Report
+from .analysis import (
+    RULE_DOCS,
+    SEVERITIES,
+    AcceptedFinding,
+    Finding,
+    IgnoredFinding,
+    Report,
+    StaleEntry,
+    rule_docs,
+)
 from .diff import VIEW_OBJECTS, _ws, definition_diff
+from .present import (
+    ALL,
+    SCHEMA_GROUP,
+    Block,
+    ReportOptions,
+    all_fixed,
+    counts,
+    group,
+    sql_script,
+    top_actions,
+    visible,
+)
 
 if TYPE_CHECKING:
     from .diff import Change, SchemaDiff
@@ -55,6 +77,7 @@ def html_payload(report: Report) -> dict:
             "repo": REPO_URL,
             "notes": report.schema.notes,
             "config": report.config,
+            "baseline": report.baseline,
         },
         "summary": report.summary(),
         "tables": tables,
@@ -62,6 +85,9 @@ def html_payload(report: Report) -> dict:
         "edges": [asdict(e) for e in report.edges],
         "findings": [asdict(f) for f in report.findings],
         "ignored": [i.to_dict() for i in report.ignored],
+        "accepted": [a.to_dict() for a in report.accepted],
+        "stale": [e.to_dict() for e in report.stale if e.checked],
+        "rules": rule_docs(report.all_findings),
     }
 
 
@@ -182,7 +208,8 @@ def to_json(report: Report) -> str:
 _ICON = {"high": "🔴", "medium": "🟠", "low": "🟡", "info": "🔵"}
 
 
-def to_markdown(report: Report) -> str:
+def to_markdown(report: Report, opts: ReportOptions | None = None) -> str:
+    opts = opts or ReportOptions()
     s = report.summary()
     out = [
         f"# dbsight report: {report.schema.database or 'schema'}",
@@ -197,19 +224,85 @@ def to_markdown(report: Report) -> str:
         # after the blank line: a text line right below a Markdown table becomes one of its rows
         out += [f"Views: {_views_count(s).removeprefix(' · ')} "
                 f"({s['view_dependencies']} dependencies on tables and views).", ""]
-    for sev in SEVERITIES:
-        fs = [f for f in report.findings if f.severity == sev]
-        if not fs:
-            continue
-        out += [f"## {_ICON[sev]} {sev.capitalize()} ({len(fs)})", ""]
-        for f in fs:
-            out += [f"### {f.title}", "", f"`{f.rule}` · {f.detail}", ""]
-            if f.suggestion:
-                out += ["```sql", f.suggestion, "```", ""]
+    shown, hidden = visible(report.findings, opts.min_severity)
+    if hidden:
+        out += [f"> Hidden: {counts(hidden)} below min-severity {opts.min_severity}.", ""]
+    top = top_actions(report, shown, opts.top)
+    if top:
+        out += ["## 👉 Start here", "", f"_{_TOP_NOTE[0].upper()}{_TOP_NOTE[1:]}._", ""]
+        out += [f"{n}. {_ICON[f.severity]} {f.title} · `{f.rule}`{_md_id(f)}" for n, f in enumerate(top, 1)]
+        out.append("")
+    said: set[str] = set()
+    for g in group(shown, opts):
+        if opts.group_by == "severity":
+            out += [f"## {_ICON[g.key]} {g.key.capitalize()} ({len(g.findings)})", ""]
+            for b in g.blocks:
+                out += _md_block(b, "###", icon=False, said=said)
+        elif opts.group_by == "rule":
+            doc = RULE_DOCS.get(g.key)
+            out += [f"## {doc.summary if doc else g.key} · `{g.key}` ({len(g.findings)})", ""]
+            for b in g.blocks:
+                out += _md_block(b, "###", icon=True, heading=False, said=said)
+        else:
+            out += [f"## `{g.key}` ({len(g.findings)})" if g.key != SCHEMA_GROUP
+                    else f"## {g.key[1:-1].capitalize()} ({len(g.findings)})", ""]
+            for f in g.findings:
+                out.append(f"- {_ICON[f.severity]} {f.title} · `{f.rule}`{_md_id(f)}" + (f": {f.facts}" if f.facts else ""))
+            out.append("")
+            script = sql_script(g.findings)
+            if script:
+                out += ["```sql", script, "```", ""]
+    if opts.group_by == "table" and shown:
+        out += ["## About the rules", ""]
+        out += [f"- **{RULE_DOCS[r].summary}** (`{r}`): {RULE_DOCS[r].why}"
+                for r in dict.fromkeys(f.rule for f in shown) if r in RULE_DOCS]
+        out.append("")
     if not report.findings:
-        out += ["No issues found. ✨", ""]
+        out += ["No new findings. ✨" if report.accepted else "No issues found. ✨", ""]
+    elif not shown:
+        out += [f"No findings at or above {opts.min_severity}.", ""]
+    out += _md_accepted(report.accepted, report.baseline)
     out += _md_ignored(report.ignored, report.config)
+    out += _md_stale(report.stale)
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+_TOP_NOTE = "suggested: worst first, then the biggest tables; fixes that drop something are left out"
+
+
+def _md_id(f: Finding) -> str:
+    return (f" · {f.id}" if f.id else "") + (f" · ⬆️ was {f.baseline_severity} in the baseline"
+                                              if f.baseline_severity else "")
+
+
+def _md_items(fs: list[Finding], icon: bool) -> list[str]:
+    return [f"- {_ICON[f.severity] + ' ' if icon else ''}`{f.label}`" + (f" ({f.id})" if f.id else "")
+            + (f": {f.facts}" if f.facts else "") for f in fs]
+
+
+def _md_block(b: Block, level: str, icon: bool, heading: bool = True, said: set[str] | None = None) -> list[str]:
+    """One finding, or several of one rule folded: explanation once, list, one SQL script.
+    ``said``: rules whose generic text the document already gave."""
+    said = set() if said is None else said
+    if not b.folded:
+        f = b.findings[0]
+        text = f.facts if f.rule in said and f.facts else f.detail
+        out = [f"{level} {_ICON[f.severity] + ' ' if icon else ''}{f.title}", "", f"`{f.rule}`{_md_id(f)} · {text}", ""]
+        if f.suggestion:
+            out += ["```sql", f.suggestion, "```", ""]
+        return out
+    summary = RULE_DOCS[b.rule].summary if b.rule in RULE_DOCS else b.rule
+    out = [f"{level} {summary} ({len(b.findings)}) · `{b.rule}`", ""] if heading else []
+    if b.rule in RULE_DOCS and b.rule not in said:
+        out += [RULE_DOCS[b.rule].why, ""]
+    said.add(b.rule)
+    annotate = all_fixed(b.findings) and len({f.severity for f in b.findings}) == 1
+    if not annotate:
+        out += _md_items(b.findings, icon) + [""]
+    script = sql_script(b.findings, annotate)
+    if script:
+        out += ["```sql", script, "```", ""]
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -244,7 +337,7 @@ def _md_ignored(ignored: list[IgnoredFinding], config: str | None, title: str = 
         return []
     out = [f"<details><summary>🙈 {title} ({len(ignored)}): {_ignored_counts(ignored)}, "
            f"by {_html_escape(_ignored_by(ignored, config))}</summary>", ""]
-    out += [f"- {_ICON[i.finding.severity]} {i.finding.title} · `{i.finding.rule}` · "
+    out += [f"- {_ICON[i.finding.severity]} {i.finding.title} · `{i.finding.rule}`{_md_id(i.finding)} · "
             f"{_ignored_note(i, config)}" for i in ignored]
     return out + ["", "</details>", ""]
 
@@ -259,9 +352,83 @@ def _text_ignored(ignored: list[IgnoredFinding], config: str | None, st, verbose
     if verbose:
         for i in ignored:
             title = re.sub(r"`([^`]+)`", lambda m: st(m.group(1), "1"), i.finding.title)
-            lines.append(f"{indent}  {st('-', '35')} {title}  {st(i.finding.rule, '2')}  "
+            lines.append(f"{indent}  {st('-', '35')} {title}  {st(i.finding.rule, '2')}{_text_id(i.finding, st)}  "
                          + st(_ignored_note(i, config), "2"))
     return lines + [""]
+
+
+def _counts_of(fs: list[Finding]) -> str:
+    counts: dict[str, int] = {}
+    for f in fs:
+        counts[f.rule] = counts.get(f.rule, 0) + 1
+    return ", ".join(f"{n} {rule}" for rule, n in sorted(counts.items(), key=lambda x: (-x[1], x[0])))
+
+
+def _md_accepted(accepted: list[AcceptedFinding], baseline: str | None, title: str = "Accepted") -> list[str]:
+    if not accepted:
+        return []
+    fs = [a.finding for a in accepted]
+    out = [f"<details><summary>📌 {title} ({len(accepted)}): known debt in {_html_escape(baseline or 'the baseline')}, "
+           f"{_counts_of(fs)}</summary>", ""]
+    out += [f"- {_ICON[a.finding.severity]} {a.finding.title} · `{a.finding.rule}`{_md_id(a.finding)}"
+            + (f" · {a.reason}" if a.reason else "") for a in accepted]
+    return out + ["", "</details>", ""]
+
+
+def _text_accepted(accepted: list[AcceptedFinding], baseline: str | None, st, verbose: bool,
+                   indent: str = "  ", what: str = "findings") -> list[str]:
+    if not accepted:
+        return []
+    noun = what if len(accepted) != 1 else what.removesuffix("s")
+    lines = [indent + st(f"Accepted: {len(accepted)} {noun} as known debt in {baseline or 'the baseline'} "
+                         f"({_counts_of([a.finding for a in accepted])})", "34")]
+    if verbose:
+        for a in accepted:
+            lines.append(f"{indent}  {st('-', '34')} {_tick(a.finding.title, st)}  {st(a.finding.rule, '2')}"
+                         f"{_text_id(a.finding, st)}" + (f"  {st(a.reason, '2')}" if a.reason else ""))
+    return lines + [""]
+
+
+_STALE_TIP = {"baseline": "dbsight baseline --prune", "ignore": "remove the id from [[ignore]]"}
+
+
+def _stale_line(e: StaleEntry, code=lambda x: x) -> str:
+    where = "baseline" if e.kind == "baseline" else "[[ignore]] id"
+    out = f"{where} {code(e.id or e.what)}" + (f" ({e.what})" if e.id and e.what else "")
+    return out + (f" ({e.reason})" if e.reason and e.kind == "ignore" else "")
+
+
+def _text_stale(stale: list[StaleEntry], st, indent: str = "  ") -> list[str]:
+    checked = [e for e in stale if e.checked]
+    unsure = [e for e in stale if not e.checked]
+    lines = []
+    if checked:
+        lines.append(indent + st(f"Stale: {len(checked)} {'entry matches' if len(checked) == 1 else 'entries match'} "
+                                 "no finding any more (fixed, or the table or columns changed)", "33"))
+        lines += [f"{indent}  {st('-', '33')} {_stale_line(e)}" for e in checked]
+        tips = " / ".join(dict.fromkeys(_STALE_TIP[e.kind] for e in checked))
+        lines.append(indent + "  " + st(f"clean up: {tips}", "2"))
+    if unsure:
+        whys = "; ".join(sorted({e.why for e in unsure}))
+        lines.append(indent + st(f"Not checked: {len(unsure)} baseline/ignore "
+                                 f"{'entry' if len(unsure) == 1 else 'entries'} ({whys})", "2"))
+    return lines + ([""] if lines else [])
+
+
+def _md_stale(stale: list[StaleEntry]) -> list[str]:
+    checked = [e for e in stale if e.checked]
+    unsure = [e for e in stale if not e.checked]
+    out = []
+    if checked:
+        tips = " / ".join(f"<code>{_html_escape(t)}</code>" for t in dict.fromkeys(_STALE_TIP[e.kind] for e in checked))
+        out += [f"<details><summary>🧹 Stale ({len(checked)}): no finding matches them any more, "
+                f"clean up with {tips}</summary>", ""]
+        out += [f"- {_stale_line(e, lambda x: f'`{x}`')}" for e in checked]
+        out += ["", "</details>", ""]
+    if unsure:
+        whys = "; ".join(sorted({e.why for e in unsure}))
+        out += [f"> Not checked: {len(unsure)} baseline/ignore {'entry' if len(unsure) == 1 else 'entries'} ({whys}).", ""]
+    return out
 
 
 def _views_count(s: dict) -> str:
@@ -286,11 +453,13 @@ class _Style:
 _SEV_COLOR = {"high": "31;1", "medium": "33;1", "low": "33", "info": "36"}
 
 
-def to_text(report: Report, color: bool = False, verbose: bool = False) -> str:
+def to_text(report: Report, color: bool = False, verbose: bool = False,
+            opts: ReportOptions | None = None) -> str:
+    opts = opts or ReportOptions()
+    if verbose:
+        opts = replace(opts, explain=(ALL,))
     st = _Style(color)
     s = report.summary()
-    def tick(t):
-        return re.sub(r"`([^`]+)`", lambda m: st(m.group(1), "1"), t)
     lines = [
         st(f"dbsight · {report.schema.database or 'schema'} ({report.schema.dialect})", "1"),
         "",
@@ -301,25 +470,136 @@ def to_text(report: Report, color: bool = False, verbose: bool = False) -> str:
         "",
     ]
     if not report.findings:
-        lines += [st("  No issues found. ✨", "32"), ""]
-        lines += _text_ignored(report.ignored, report.config, st, verbose)
+        lines += [st("  No new findings. ✨" if report.accepted else "  No issues found. ✨", "32"), ""]
+        lines += _text_footer(report, st, verbose)
         return "\n".join(lines).rstrip("\n") + "\n"
 
-    counts = "  ".join(st(f"{s['findings'][sev]} {sev}", _SEV_COLOR[sev]) for sev in SEVERITIES)
-    lines += [f"  Findings: {counts}", ""]
-    for f in report.findings:
-        tag = st(f"{f.severity.upper():<6}", _SEV_COLOR[f.severity])
-        lines.append(f"  {tag} {tick(f.title)}  {st(f.rule, '2')}")
-        if verbose:
-            lines.append(f"         {st(tick(f.detail), '2')}")
-            if f.suggestion:
-                for sql_line in f.suggestion.splitlines():
-                    lines.append(f"         {st(sql_line, '32')}")
-            lines.append("")
-    if not verbose:
+    tally = "  ".join(st(f"{s['findings'][sev]} {sev}", _SEV_COLOR[sev]) for sev in SEVERITIES)
+    lines += [f"  Findings: {tally}"]
+    shown, hidden = visible(report.findings, opts.min_severity)
+    if hidden:
+        lines.append("  " + st(f"Hidden: {counts(hidden)} below min-severity {opts.min_severity}", "35"))
+    lines.append("")
+    top = top_actions(report, shown, opts.top)
+    if top:
+        lines.append("  " + st("Start here", "1") + st(f" ({_TOP_NOTE})", "2"))
+        for n, f in enumerate(top, 1):
+            lines.append(f"  {n:>2}. {_tag(f, st)} {_tick(f.title, st)}  {st(f.rule, '2')}{_text_id(f, st)}")
         lines.append("")
-    lines += _text_ignored(report.ignored, report.config, st, verbose)
+    if not shown:
+        lines += [f"  No findings at or above {opts.min_severity}.", ""]
+    lines += _text_groups(shown, opts, st, "  ")
+    lines += _text_footer(report, st, verbose)
     return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _text_footer(report: Report, st, verbose: bool) -> list[str]:
+    return (_text_accepted(report.accepted, report.baseline, st, verbose)
+            + _text_ignored(report.ignored, report.config, st, verbose) + _text_stale(report.stale, st))
+
+
+_WIDTH = 100
+
+
+def _tick(t: str, st) -> str:
+    return re.sub(r"`([^`]+)`", lambda m: st(m.group(1), "1"), t)
+
+
+def _tag(f: Finding | str, st) -> str:
+    sev = f if isinstance(f, str) else f.severity
+    return st(f"{sev.upper():<6}", _SEV_COLOR[sev])
+
+
+def _pack(labels: list[str], indent: str) -> list[str]:
+    """Labels side by side, wrapped: a rule firing 40 times takes a few lines, not 40."""
+    return textwrap.wrap(", ".join(labels), width=_WIDTH, initial_indent=indent, subsequent_indent=indent,
+                         break_long_words=False, break_on_hyphens=False)
+
+
+def _text_id(f: Finding, st) -> str:
+    return ("  " + st(f.id, "2") if f.id else "") + (
+        "  " + st(f"(was {f.baseline_severity} in the baseline)", "33") if f.baseline_severity else "")
+
+
+def _text_item(f: Finding, st) -> str:
+    return (st(f.label, "1") + (st(f" ({f.id})", "2") if f.id else "")
+            + (st(": " + f.facts.replace("`", ""), "2") if f.facts else ""))
+
+
+def _text_sql(sql: str | None, st, indent: str) -> list[str]:
+    return [indent + st(line, "32") for line in (sql or "").splitlines()]
+
+
+def _text_block(b: Block, opts: ReportOptions, st, pad: str, said: set[str]) -> list[str]:
+    """``said``: rules whose generic text was already printed, so it's printed once."""
+    explain = opts.explains(b.rule)
+    sub = pad + " " * 7
+    if not b.folded:
+        f = b.findings[0]
+        lines = [f"{pad}{_tag(f, st)} {_tick(f.title, st)}  {st(f.rule, '2')}{_text_id(f, st)}"]
+        if explain:
+            text = f.facts if f.rule in said and f.facts else f.detail
+            lines.append(sub + st(_tick(text, st), "2"))
+            lines += _text_sql(f.suggestion, st, sub) + [""]
+        return lines
+    doc = RULE_DOCS.get(b.rule) if b.rule not in said else None
+    said.add(b.rule)
+    summary = RULE_DOCS[b.rule].summary if b.rule in RULE_DOCS else b.rule
+    title = st(summary, "1")
+    sevs = list(dict.fromkeys(f.severity for f in b.findings))
+    annotate = explain and len(sevs) == 1 and all_fixed(b.findings)
+    if len(sevs) == 1:
+        lines = [f"{pad}{_tag(sevs[0], st)} {title} ({len(b.findings)})  {st(b.rule, '2')}"]
+        if explain:
+            lines += [sub + st(doc.why, "2")] if doc else []
+            if not annotate:
+                lines += [f"{sub}- {_text_item(f, st)}" for f in b.findings]
+        else:
+            lines += _pack([f.label for f in b.findings], sub)
+    else:  # --group-by rule: one block for every severity the rule fired at
+        lines = [f"{pad}{title} ({len(b.findings)}: {counts(b.findings)})  {st(b.rule, '2')}"]
+        if explain and doc:
+            lines.append(pad + "  " + st(doc.why, "2"))
+        for sev in sevs:
+            fs = [f for f in b.findings if f.severity == sev]
+            if explain:
+                lines += [f"{pad}  {_tag(sev, st)} {_text_item(f, st)}" for f in fs]
+            else:
+                packed = _pack([f.label for f in fs], pad + " " * 9)
+                lines += [f"{pad}  {_tag(sev, st)} {packed[0].lstrip()}", *packed[1:]]
+        sub = pad + "  "
+    if explain:
+        lines += _text_sql(sql_script(b.findings, annotate), st, sub) + [""]
+    return lines
+
+
+def _text_groups(findings: list[Finding], opts: ReportOptions, st, pad: str) -> list[str]:
+    lines: list[str] = []
+    groups = group(findings, opts)
+    if opts.group_by != "table":
+        said: set[str] = set()
+        for g in groups:
+            for b in g.blocks:
+                lines += _text_block(b, opts, st, pad, said)
+        if lines and lines[-1]:
+            lines.append("")
+        return lines
+    for g in groups:
+        lines.append(pad + st(g.key, "1") + f" ({len(g.findings)})")
+        for f in g.findings:
+            lines.append(f"{pad}  {_tag(f, st)} {_tick(f.title, st)}  {st(f.rule, '2')}{_text_id(f, st)}")
+            if opts.explains(f.rule):
+                sub = pad + " " * 9
+                lines += [sub + st(f.facts.replace("`", ""), "2")] if f.facts else []
+                lines += _text_sql(f.suggestion, st, sub)
+        lines.append("")
+    explained = [r for r in dict.fromkeys(f.rule for f in findings) if opts.explains(r) and r in RULE_DOCS]
+    if explained:
+        lines.append(pad + st("About the rules", "1"))
+        for r in explained:
+            lines.append(f"{pad}  {st(r, '1')}: {st(RULE_DOCS[r].why, '2')}")
+        lines.append("")
+    return lines
 
 
 # --------------------------------------------------------------------------- #
@@ -363,7 +643,11 @@ def _diff_counts(d: SchemaDiff) -> str:
     return "; ".join(parts) + f" ({s['changes']} {'change' if s['changes'] == 1 else 'changes'})"
 
 
-def to_diff_text(d: SchemaDiff, color: bool = False, verbose: bool = False) -> str:
+def to_diff_text(d: SchemaDiff, color: bool = False, verbose: bool = False,
+                 opts: ReportOptions | None = None) -> str:
+    opts = replace(opts or ReportOptions(), group_by="severity")
+    if verbose:
+        opts = replace(opts, explain=(ALL,))
     st = _Style(color)
     def tick(t):
         return re.sub(r"`([^`]+)`", lambda m: st(m.group(1), "1"), t)
@@ -390,30 +674,26 @@ def to_diff_text(d: SchemaDiff, color: bool = False, verbose: bool = False) -> s
                     lines.append(f"      {st(line, code)}")
     lines.append("")
 
-    def findings(title: str, fs: list[Finding], show_fix: bool) -> None:
-        if not fs:
-            return
-        lines.append(f"  {title} ({len(fs)}):")
-        for f in fs:
-            tag = st(f"{f.severity.upper():<6}", _SEV_COLOR[f.severity])
-            lines.append(f"    {tag} {tick(f.title)}  {st(f.rule, '2')}")
-            if verbose and show_fix:
-                lines.append(f"           {st(tick(f.detail), '2')}")
-                for sql_line in (f.suggestion or "").splitlines():
-                    lines.append(f"           {st(sql_line, '32')}")
-                lines.append("")
-        if not (verbose and show_fix):
-            lines.append("")
-
+    new, hidden = visible(d.new_findings, opts.min_severity)
     if not d.new_findings and not d.resolved_findings:
         lines += ["  No new or resolved findings.", ""]
-    findings(st("New findings", "31;1" if d.new_findings else "1"), d.new_findings, True)
-    findings(st("Resolved findings", "32;1"), d.resolved_findings, False)
+    if d.new_findings:
+        lines.append(f"  {st('New findings', '31;1')} ({len(d.new_findings)}):")
+        if hidden:
+            lines.append("    " + st(f"Hidden: {counts(hidden)} below min-severity {opts.min_severity}", "35"))
+        lines += _text_groups(new, opts, st, "    ")
+        if hidden and not new:
+            lines.append("")
+    if d.resolved_findings:
+        lines.append(f"  {st('Resolved findings', '32;1')} ({len(d.resolved_findings)}):")
+        lines += _text_groups(d.resolved_findings, replace(opts, explain=()), st, "    ")
+    lines += _text_accepted(d.accepted_findings, d.baseline, st, verbose, what="new findings")
     lines += _text_ignored(d.ignored_findings, d.config, st, verbose, what="new findings")
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def to_diff_markdown(d: SchemaDiff) -> str:
+def to_diff_markdown(d: SchemaDiff, opts: ReportOptions | None = None) -> str:
+    opts = replace(opts or ReportOptions(), group_by="severity")
     s = d.summary()
     sev = s["new_findings_by_severity"]
     out = [
@@ -450,22 +730,47 @@ def to_diff_markdown(d: SchemaDiff) -> str:
     if d.changes:
         out.append("")
 
-    counts = " · ".join(f"{_ICON[k]} {sev[k]} {k}" for k in SEVERITIES if sev[k])
-    out += [f"### New findings ({len(d.new_findings)})" + (f": {counts}" if counts else ""), ""]
+    tally = " · ".join(f"{_ICON[k]} {sev[k]} {k}" for k in SEVERITIES if sev[k])
+    out += [f"### New findings ({len(d.new_findings)})" + (f": {tally}" if tally else ""), ""]
     if not d.new_findings:
         out += ["None. ✨", ""]
-    for f in d.new_findings:
-        out += [f"<details><summary>{_ICON[f.severity]} {_md_inline(f.title)} · <code>{f.rule}</code>"
-                "</summary>", "", f.detail, ""]
-        if f.suggestion:
-            out += ["```sql", f.suggestion, "```", ""]
-        out += ["</details>", ""]
+    new, hidden = visible(d.new_findings, opts.min_severity)
+    if hidden:
+        out += [f"> Hidden: {counts(hidden)} below min-severity {opts.min_severity}.", ""]
+    for g in group(new, opts):
+        for b in g.blocks:
+            out += _md_details(b)
     if d.resolved_findings:
         out += [f"### Resolved findings ({len(d.resolved_findings)})", ""]
-        out += [f"- ✅ {f.title} · `{f.rule}`" for f in d.resolved_findings]
+        for g in group(d.resolved_findings, opts):
+            for b in g.blocks:
+                f = b.findings[0]
+                if b.folded:
+                    doc = RULE_DOCS.get(b.rule)
+                    out.append(f"- ✅ {doc.summary if doc else b.rule} ({len(b.findings)}) · `{b.rule}`: "
+                               + ", ".join(f"`{x.label}`" + (f" ({x.id})" if x.id else "") for x in b.findings))
+                else:
+                    out.append(f"- ✅ {f.title} · `{f.rule}`{_md_id(f)}")
         out.append("")
+    out += _md_accepted(d.accepted_findings, d.baseline, "Accepted new findings")
     out += _md_ignored(d.ignored_findings, d.config, "Ignored new findings")
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+def _md_details(b: Block) -> list[str]:
+    """A collapsed block, so a PR comment stays short: one finding, or one rule folded."""
+    f = b.findings[0]
+    if not b.folded:
+        out = [f"<details><summary>{_ICON[f.severity]} {_md_inline(f.title)} · <code>{f.rule}</code>"
+               f"{_md_id(f)}</summary>", "", f.detail, ""]
+        if f.suggestion:
+            out += ["```sql", f.suggestion, "```", ""]
+        return out + ["</details>", ""]
+    doc = RULE_DOCS.get(b.rule)
+    out = [f"<details><summary>{_ICON[f.severity]} {_md_inline(doc.summary if doc else b.rule)} "
+           f"({len(b.findings)}) · <code>{b.rule}</code></summary>", ""]
+    out += _md_block(b, "", icon=False, heading=False)
+    return out + ["</details>", ""]
 
 
 def _md_inline(title: str) -> str:

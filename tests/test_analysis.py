@@ -317,6 +317,37 @@ def test_usage_stats_roundtrip():
     assert back.stats_days == 12.5 and back.tables[0].reads == 3 and back.tables[0].indexes[0].scans == 4
 
 
+def test_findings_do_not_claim_when_something_was_last_used():
+    # unused-index only fires at scans == 0, so last_scan is always NULL there;
+    # falling back to the table's last_read would misattribute it to the index.
+    # unread-table likewise has no last-read time. Timestamps are shown in the
+    # HTML details panel only, never in finding text.
+    ix = Index("ix_orders_status", ["status"], scans=0)
+    t = _used(tbl("orders", cols=("id", "status"), indexes=[ix]), reads=900)
+    t.last_read = "2026-01-01T03:04:05+00:00"
+    [f] = _findings(Schema(tables=[t], dialect="postgresql", stats_days=40), "unused-index")
+    assert "last used" not in f.detail
+
+    ix.last_scan = "2026-01-02T03:04:05+00:00"
+    [f] = _findings(Schema(tables=[t], dialect="postgresql", stats_days=40), "unused-index")
+    assert "last used" not in f.detail
+
+    events = _used(tbl("events", rows=5_000), 0, 1_200)
+    events.last_read = "2026-01-01T03:04:05+00:00"
+    [f] = _findings(Schema(tables=[events], dialect="postgresql", stats_days=30), "unread-table")
+    assert "last used" not in f.detail
+
+
+def test_last_use_timestamps_roundtrip_and_old_snapshots():
+    t = _used(tbl("t", indexes=[Index("ix", ["id"], last_scan="2026-01-02T03:04:05+00:00")]), reads=3)
+    t.last_read = "2026-01-01T03:04:05+00:00"
+    back = Schema.from_dict(Schema(tables=[t]).to_dict())
+    assert back.tables[0].last_read == "2026-01-01T03:04:05+00:00"
+    assert back.tables[0].indexes[0].last_scan == "2026-01-02T03:04:05+00:00"
+    old = Schema.from_dict({"tables": [{"name": "t", "indexes": [{"name": "ix", "columns": ["id"]}]}]})
+    assert old.tables[0].last_read is None and old.tables[0].indexes[0].last_scan is None
+
+
 # ----------------------------------------------------------------- sizes on disk
 
 

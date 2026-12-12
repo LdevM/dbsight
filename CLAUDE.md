@@ -24,6 +24,8 @@ Rules and renderers never touch the database, so test them with hand-made `Schem
 (`tbl()` helper in `tests/test_analysis.py`).
 
 - `model.py`: plain dataclasses. New fields need defaults so old JSON snapshots still load.
+- `baseline.py`: the baseline file (accepted findings, matched by rule|table|subject); `analyze()` assigns ids
+  before applying `[[ignore]]` (ids) and the baseline, and computes stale entries.
 - `analysis.py`: a rule is `rule_x(ctx) -> Iterable[Finding]`, registered in `RULES`. Quote
   identifiers with `ctx.q()` (dialect-aware).
 - `static/template.html`: the whole UI (vanilla JS + vendored Cytoscape/fcose, no build step).

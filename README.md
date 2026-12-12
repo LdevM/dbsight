@@ -41,8 +41,10 @@ Every finding comes with an explanation and, when possible, the SQL to fix it.
 - 🪟 **Views and materialized views** as their own nodes, linked to the tables and views they read (from the database's catalog, never guessed), with their SQL definition in the details.
 - 🧠 **Inferred relations**: finds `<thing>_id` columns that point at a `<things>` table without a foreign key, and draws them as dashed lines.
 - 📄 **Single self-contained HTML file**: works offline, no server, easy to attach to a ticket or PR.
-- 🤖 **CI-ready**: `dbsight report --fail-on high` fails the build when someone adds a table without a primary key.
-- ⚙️ **Project config**: thresholds, ignored rules (everywhere or per table) and default options in `dbsight.toml` or `pyproject.toml`; reports always list what was ignored. See [Configuration](#configuration-dbsighttoml).
+- 📚 **Reports that scale**: on a big schema a rule that fires 40 times is one block (the explanation once, the list, one SQL script), with a "start here" list of the first fixes, `--group-by rule|table`, `--explain RULE` and `--min-severity`. See [The terminal report](#the-terminal-report).
+- 🧾 **Context for AI assistants**: `dbsight context` prints compact Markdown to paste into Claude, Cursor or ChatGPT: every table on one line, the findings with stable ids and SQL fixes, and the caveats that keep the assistant from guessing. See [Context for AI assistants](#context-for-ai-assistants).
+- 🤖 **CI-ready**: `dbsight report --fail-on high` fails the build when someone adds a table without a primary key. On an existing database, a [baseline](#accepting-existing-findings-baseline) accepts today's findings as known debt, so CI only fails on new ones.
+- ⚙️ **Project config**: thresholds, ignored rules (everywhere, per table or one finding by id) and default options in `dbsight.toml` or `pyproject.toml`; reports always list what was ignored. See [Configuration](#configuration-dbsighttoml).
 - 🔀 **Schema diff**: `dbsight diff` shows what a migration added, removed or changed, and which findings it introduced or resolved, as text, a Markdown PR comment or JSON.
 - 🔁 **Exports**: Mermaid (renders on GitHub), Graphviz DOT, JSON, Markdown.
 - 🔒 **Read-only**: reads catalog metadata only. Your data is never read (except the optional row count on SQLite) and never leaves your machine.
@@ -95,13 +97,15 @@ dbsight html --open
 | Command | What it does |
 |---|---|
 | `dbsight html [URL]` | Generates the interactive graph (`dbsight.html` by default). `--open` opens it in the browser. |
-| `dbsight report [URL]` | Prints the findings. `-v` explains each one and shows the SQL fix. `-f markdown\|json` for other formats. `--fail-on SEVERITY` exits with code 1 if there is a finding at that severity or worse. |
+| `dbsight report [URL]` | Prints the findings. `-v` explains each one and shows the SQL fix. `-f markdown\|json` for other formats. `--fail-on SEVERITY` exits with code 1 if there is a finding at that severity or worse (findings accepted in the baseline don't count). `--fail-on-stale` also exits with 1 when a baseline entry or an `[[ignore]]` id no longer matches any finding. Layout options below. |
 | `dbsight export [URL]` | `-f mermaid` (ER diagram), `dot` (Graphviz), `json` (full report) or `schema` (snapshot to analyze later without a connection). |
-| `dbsight diff OLD [NEW]` | Compares two schemas (snapshot, URL or SQLite file, in any combination; `NEW` defaults to `$DATABASE_URL`): tables, columns, primary keys, foreign keys, indexes and views added, removed or changed, plus the findings the change introduced or resolved. `-f markdown\|json`, `-v` and `--fail-on SEVERITY` (only *new* findings count). See [Reviewing migrations](#reviewing-migrations-schema-diff). |
+| `dbsight diff OLD [NEW]` | Compares two schemas (snapshot, URL or SQLite file, in any combination; `NEW` defaults to `$DATABASE_URL`): tables, columns, primary keys, foreign keys, indexes and views added, removed or changed, plus the findings the change introduced or resolved. `-f markdown\|json`, `-v`, `--explain`, `--min-severity`, `--no-fold` and `--fail-on SEVERITY` (only *new* findings count). See [Reviewing migrations](#reviewing-migrations-schema-diff). |
+| `dbsight context [URL]` | Compact Markdown for AI assistants: schema, findings with stable ids and SQL, and caveats. `-o FILE`, `--focus GLOB`, `--depth N`, `--full`, `--max-tokens N`. See [Context for AI assistants](#context-for-ai-assistants). |
+| `dbsight baseline [URL]` | Writes every current finding to `dbsight-baseline.json` (or `-o FILE`, or `baseline` in the config) to commit: reports then list them as accepted known debt and `--fail-on` only counts new ones. Running it again adds new findings and keeps the reasons written in the file; `--prune` removes entries that no longer match. See [Accepting existing findings](#accepting-existing-findings-baseline). |
 | `dbsight init` | Writes a starter `dbsight.toml` with every option commented out (`--force` overwrites). See [Configuration](#configuration-dbsighttoml). |
 | `dbsight demo` | Builds a sample database with planted problems and opens its graph. |
 
-Options shared by `html`, `report` and `export` (`diff` takes all but `--no-stats` too):
+Options shared by `html`, `report`, `export` and `context` (`diff` takes all but `--no-stats` too):
 
 | Option | Description |
 |---|---|
@@ -109,9 +113,21 @@ Options shared by `html`, `report` and `export` (`diff` takes all but `--no-stat
 | `-x, --exclude GLOB` | Skip tables and views by name, e.g. `-x 'django_*' -x 'tmp_*'`. Repeatable. |
 | `--ignore RULE` | Don't report a rule, e.g. `--ignore hub-table`. Repeatable. |
 | `--no-stats` | Don't collect row counts, usage counters or sizes on disk. |
+| `--baseline FILE` | Findings accepted as known debt (written by `dbsight baseline`): listed as accepted, not counted. `--no-baseline` ignores the one named in the config. |
 | `--no-views` | Leave views and materialized views out (they are read by default). |
 | `--config PATH` | Read options from this file instead of the nearest `dbsight.toml` / `pyproject.toml`. |
 | `--no-config` | Ignore any config file. |
+
+Layout of `report` (text and Markdown; JSON always holds every finding). `diff` takes
+`--explain`, `--min-severity` and `--fold/--no-fold` too:
+
+| Option | Description |
+|---|---|
+| `--group-by severity\|rule\|table` | List findings by severity (default), by rule, or by table (rules are then explained once at the end). |
+| `--top N` | Size of the "start here" list (default 5, `0` hides it). Shown when the report has more findings than that. |
+| `--explain RULE` | Explanation and SQL fix for these rules only, like `-v` for part of the report. Repeatable or comma separated; `all` = `-v`. |
+| `--min-severity SEVERITY` | Hide less severe findings. They are still counted (`Hidden: 12 low · 3 info`), and `--fail-on` still sees them. |
+| `--no-fold` | List every finding on its own (the old layout) instead of one block per rule that fires 2+ times. |
 
 ### Examples
 
@@ -121,6 +137,9 @@ dbsight html postgresql://localhost/erp -s public -s billing -x 'django_*' -x 'a
 
 # Detailed report with the SQL fixes, saved as Markdown for a PR or wiki
 dbsight report mysql+pymysql://root@localhost/shop -f markdown -o db-report.md
+
+# Big schema: only high and medium, by table, with the SQL for missing indexes
+dbsight report "$DATABASE_URL" --min-severity medium --group-by table --explain fk-without-index
 
 # Snapshot production once, analyze it anywhere (no connection needed afterwards)
 dbsight export "$PROD_READONLY_URL" -f schema -o prod-schema.json
@@ -134,6 +153,9 @@ dbsight export app.db -f dot | dot -Tsvg -o schema.svg
 
 # Tables only, without views and materialized views
 dbsight html "$DATABASE_URL" --no-views
+
+# Ask an AI assistant about the orders part of a big database
+dbsight context "$DATABASE_URL" --focus 'order*' --depth 1 | pbcopy   # xclip -sel clip on Linux
 
 # What did this migration change? (snapshot before, database after)
 dbsight export "$DATABASE_URL" -f schema -o before.json
@@ -156,9 +178,23 @@ exclude = ["django_*", "tmp_*"]   # like -x
 views = true                      # false = --no-views
 stats = true                      # false = --no-stats
 fail-on = "high"                  # report and diff
+baseline = "dbsight-baseline.json"   # like --baseline; relative to this file
+fail-on-stale = false             # like --fail-on-stale
+
+[report]                          # layout of text and Markdown reports
+group-by = "severity"             # or "rule", "table"
+top = 5                           # "start here" list; 0 hides it
+explain = ["fk-without-index"]    # like --explain; ["all"] = always -v
+min-severity = "low"              # hide info findings (still counted)
+fold = true                       # false = --no-fold
 
 [diff]
 with-stats = false
+
+[context]                         # dbsight context
+depth = 1                         # relation hops around --focus tables
+full = false                      # true = --full
+max-tokens = 0                    # like --max-tokens; 0 = no limit
 
 [thresholds]
 wide-table-columns = 40           # wide-table: more columns than this
@@ -178,10 +214,14 @@ reason = "append-only log, no primary key by design"
 [[ignore]]
 rule = "*"                        # every rule, on these tables only
 tables = ["legacy_*"]
+
+[[ignore]]                        # exactly one finding, by the id reports print
+id = "F-mpqt2"                    # or ids = ["F-mpqt2", "F-7k2mq"]
+reason = "kept on purpose: the monthly export reads it"   # required with id
 ```
 
-- **The command line always wins**: `-s` and `--fail-on` replace the file's value; `-x` and
-  `--ignore` add to it. `dbsight demo` never reads a config file.
+- **The command line always wins**: `-s`, `--fail-on`, `--explain` and the other `[report]` and `[context]`
+  options replace the file's value; `-x` and `--ignore` add to it. `dbsight demo` never reads a config file.
 - **Mistakes are errors, not silence**: an unknown key, a rule that doesn't exist or a value of
   the wrong type stops dbsight with the file, the key and a hint
   (`dbsight.toml: [thresholds] wide-table-colums: unknown key (did you mean wide-table-columns?)`).
@@ -190,13 +230,20 @@ tables = ["legacy_*"]
   them with the reason), Markdown adds a folded "Ignored" section, JSON an `ignored` array, the HTML
   a greyed "Ignored by configuration" list under the issues, and `dbsight diff` counts the new
   findings an ignore hid. Findings hidden with `--ignore` are listed the same way.
+- **By rule, or by id**: `rule` + `tables` also hides future findings of that rule on those tables; `id`
+  hides one finding and nothing else (a new problem on the same table still shows up). Ids stay the same
+  between runs, snapshots and live reads; reports, `dbsight context` and the HTML details print them, and the
+  HTML has a **Copy [[ignore]]** button on every finding. An id that matches nothing any more (the finding was
+  fixed, or its table or columns changed) is reported as stale.
 - `dbsight diff` uses the same config for both sides, so a threshold never turns an old finding into a new one.
 
 ## The interactive graph
 
 Click any table to open its details: issues with ready-to-copy SQL, columns
 (`PK`, `FK`, and `FK?` for inferred), what it references and what references it, and its indexes, with sizes on disk when the
-database reports them.
+database reports them. Each issue shows its stable id and a **Copy [[ignore]]** button that copies a
+`dbsight.toml` entry hiding exactly that finding. Findings accepted in the [baseline](#accepting-existing-findings-baseline)
+or ignored by the config are listed apart, greyed, in the sidebar and in the table's details.
 
 <img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/table-details.png" alt="Details panel for the orders table, listing a missing index, a type mismatch and a redundant index, each with a suggested SQL fix" width="100%">
 
@@ -225,12 +272,98 @@ What you can do in it:
 - **Node size**: by connections (default), size on disk or row count (both on a log scale, so one huge table doesn't flatten the rest).
 - **Filters**: show/hide inferred relations, orphan tables and views, or only tables with issues.
 - **Click an issue** in the sidebar to highlight every table it involves.
+- **Issues grouped** by severity (default), rule or table, in collapsible groups. Like the terminal report, a
+  rule that fires 2+ times in a severity is one group (hover it for the explanation), and ◎ highlights every
+  table of a group.
 - **Deep links**: `dbsight.html#table=orders` opens with `orders` selected. Handy in tickets.
 - **Export PNG** of the whole graph.
 
 ## The terminal report
 
-<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/terminal-report.png" alt="Terminal output of dbsight report, listing findings by severity" width="720">
+<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/terminal-report.png" alt="Terminal output of dbsight report: a start-here list of five fixes, then the findings by severity, with repeated ones folded into one line per rule" width="720">
+
+Built for big schemas, where one rule can fire dozens of times:
+
+- **Repeated findings are folded**: when a rule fires 2+ times at a severity, it's one block. Without
+  `-v` that's one line plus the list of tables (`MEDIUM Foreign keys without an index (3)` followed by
+  `order_items(product_id), order_items(order_id), …`). With `-v` the explanation comes once, then
+  **one SQL script** to copy, each fix ending with what is specific to it
+  (`CREATE INDEX … ("order_id");  -- F-mpqt2: references orders, ~14,000 rows`); findings without a fix are
+  listed the same way. Markdown does the same. `--no-fold` brings back one entry per finding.
+- **Start here**: the first fixes to make, as a suggestion: worst severity first, then findings with a SQL
+  fix, then the biggest tables (size on disk, rows, reads). Fixes that drop something (`DROP TABLE`,
+  `DROP INDEX`) never appear there, and no more than 2 come from the same rule.
+- **Stable ids**: every finding has an id like `F-mpqt2`, the same on every run while the problem is the same
+  (it's built from the rule, the table and the columns or index, never from statistics). Lines that show one
+  finding carry it, `-v` lists show it for every finding, and JSON has it as `id`. Use it to refer to a finding
+  in a ticket, a PR or a chat with an AI assistant.
+- **Less to read when you want**: `--min-severity medium` hides the rest but still counts it,
+  `--explain fk-without-index` explains only that rule, and `--group-by table` gives each table's findings
+  together (handy to hand a list to whoever owns them).
+
+```
+  HIGH   Tables without a primary key (2)  no-primary-key
+         audit_log, import_tmp
+  MEDIUM Foreign keys without an index (3)  fk-without-index
+         order_items(product_id), order_items(order_id), orders(shipping_address_id)
+```
+
+## Context for AI assistants
+
+When you ask Claude, Cursor or ChatGPT about your database, the full JSON is far too big
+(~160k tokens for 120 tables) and the report has no schema, so the assistant guesses columns
+and keys, or calls a table unused when the statistics are two days old. `dbsight context`
+prints what it needs instead, as compact Markdown:
+
+```bash
+dbsight context "$DATABASE_URL" > db-context.md            # whole database
+dbsight context prod-schema.json --focus orders --depth 2  # orders and everything 2 relations away
+```
+
+- **Caveats first**: how long the usage counters cover (or that it's unknown), whether row counts are
+  estimates, the rules that couldn't run and why (`Not checked: unused-index … statistics cover only 2 days`),
+  the rules that ran and found nothing (so the assistant doesn't suggest them again), what `-x`, `[[ignore]]` or
+  `--focus` left out, the findings ignored on purpose or accepted in the baseline (with their ids and reasons, so
+  the assistant doesn't raise them again unless asked), and what dbsight can't see (queries, code, row values,
+  triggers, permissions).
+- **One line per table**: columns with their type, `!` for NOT NULL, the primary key, foreign keys (`→users.id`),
+  inferred relations (`~→users.id`), then the other indexes (partial, expression, `INCLUDE` and gin/gist shown as
+  such), rows, size and reads. Views say what they read. The main schema's prefix (`public.`) is left out.
+- **Findings by rule**, each explained once, with its stable id and the SQL fixes as one script (the id and what
+  is specific to each fix as a trailing comment). Info findings come without explanation or SQL.
+- `--focus GLOB` (repeatable) keeps those tables or views, their neighbours `--depth N` relations away in both
+  directions (default 1) and the views that read them; the rest is listed by name, and their findings counted.
+- `--full` adds column defaults and comments, `ON DELETE`, index names and scans, and view SQL.
+- `--max-tokens N` shortens the output to about N tokens (characters ÷ 4): SQL first, then info findings,
+  explanations and comments, column types, and last the columns of the least used tables, one table at a time.
+  Tables are never dropped, and the caveats say what was shortened.
+
+On a production PostgreSQL database with 120 tables and 182 findings, the whole context is about 17k tokens
+(11k for the schema), against ~160k for the JSON report.
+
+```
+- orders (5.2k rows, 548kB): id bigint PK, user_id integer! →users.id, shipping_address_id integer →addresses.id, status varchar(20)!, total numeric(12,2)!, created_at timestamp!
+  idx: (user_id); (user_id, status)
+- payments (5k rows, 424kB): id integer PK, order_id varchar(20)! →orders.id, method varchar(30)!, amount numeric(12,2)!, paid_at timestamp
+  idx: (order_id)
+```
+
+An example prompt:
+
+```text
+Below is the schema of our PostgreSQL database and dbsight's findings, generated by `dbsight context`.
+Read the Caveats first and don't assume anything they say is unknown. Refer to findings by their id.
+
+1. Which tables hold a customer's payment history, and how do they join?
+2. Write a query for the 10 customers with the most orders last month that uses existing indexes.
+3. Which three findings would you fix first, and why?
+
+<paste db-context.md here>
+```
+
+The output never contains the connection URL, host, user or password, nor any row value: only names,
+types, keys, indexes, statistics and findings, like the HTML. It's still your schema, so share it the way your
+company allows (some assistants keep conversations for training unless you opt out).
 
 ## What dbsight checks
 
@@ -281,6 +414,43 @@ GitHub Actions running your migrations against a throwaway database:
 apply to your project, commit a [`dbsight.toml`](#configuration-dbsighttoml) with `[[ignore]]`
 entries (and a `reason`), or use `--ignore RULE`.
 
+### Accepting existing findings (baseline)
+
+On a database that has been around for a while, most findings are old and known: `--fail-on` would
+fail every build on problems nobody touched. Accept today's state once, commit the file, and CI only
+cares about what is new:
+
+```bash
+dbsight baseline "$DATABASE_URL"        # writes dbsight-baseline.json: commit it
+echo 'baseline = "dbsight-baseline.json"' >> dbsight.toml
+```
+
+```yaml
+- name: Check database schema
+  run: |
+    pip install "dbsight[postgres]"
+    dbsight report "$DATABASE_URL" --fail-on high --fail-on-stale -v   # reads baseline from dbsight.toml
+```
+
+- **Accepted, not hidden**: findings in the baseline are listed apart, like ignored ones
+  (`Accepted: 150 findings as known debt in dbsight-baseline.json (40 fk-without-index, …)`, a folded
+  section in Markdown, `accepted` in JSON, an "Accepted" group in the HTML, a line in `dbsight context` so the
+  assistant doesn't bring them up again). `--fail-on` never counts them.
+- **Worse counts as new**: a finding accepted at `low` that becomes `medium` (a table that grew past
+  `small-table-rows`) is reported again, marked `was low in the baseline`. Some severities follow row counts
+  (an empty isolated table is `high`), so write the baseline from the same kind of database CI checks: from
+  the CI database for CI, from production for reports on production.
+- **The debt shrinks**: when a fix removes an accepted finding, its entry becomes **stale** and every report
+  says so. `--fail-on-stale` (or `fail-on-stale = true`) fails CI until someone runs
+  `dbsight baseline --prune` and commits the smaller file. Entries a run can't check (usage rules without
+  statistics, tables excluded with `-x`, schemas not read) are never called stale.
+- **Readable in review**: one entry per finding with its id, rule, severity, table and subject, sorted, with
+  no row counts or dates, so the file only changes when findings do (and comes out the same from a snapshot
+  and from the live database). Add a `"reason"` to any entry by hand; `dbsight baseline` keeps it.
+- **Ignore by id or baseline?** `[[ignore]]` with an `id` says "this is fine as it is, by design" and needs a
+  reason. The baseline says "this is debt we know about and mean to fix".
+- `dbsight diff --baseline FILE` lists new findings the baseline already accepts as accepted, not new.
+
 ### Reviewing migrations (schema diff)
 
 `dbsight report --fail-on` judges the whole schema, so an old database with known
@@ -319,7 +489,8 @@ A comment looks like this:
   - ➕ column `phone` VARCHAR(20)
 
 ### New findings (1): 🟠 1 medium
-(each one with its explanation and SQL fix)
+(each one collapsed, with its explanation and SQL fix; a rule that fires
+ 2+ times is one block with a single SQL script)
 ```
 
 How the comparison works:
@@ -355,8 +526,8 @@ How the comparison works:
   `sqlite_master`). To find what a SQLite view reads, dbsight compiles it in a separate in-memory
   database with the same tables and no rows; the view is never run against your data.
 - It never writes to your database. Still, the best practice is a **read-only user**.
-- The HTML file contains your **schema** (names, types, comments) but no data.
-  Treat it like any internal document.
+- The HTML file and `dbsight context` contain your **schema** (names, types, comments, statistics) but no
+  data, and never the connection URL or credentials. Treat them like any internal document.
 - Everything runs locally. Nothing is sent anywhere, and the HTML has no external requests.
 
 ## Limitations
@@ -377,21 +548,37 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 - [x] Diff between two snapshots ("what changed in this migration?")
 - [x] Views and materialized views as graph nodes
 - [x] Config file (`dbsight.toml`) for thresholds and ignored rules
-- [ ] **Reports that scale to big schemas**: `report --group-by rule|table`, repeated findings folded into
-  one block (one explanation, then the list of fixes), a "top actions" summary to start with, and a finer `-v`
-  (e.g. only for some rules)
-- [ ] **Context for AI assistants** (`dbsight context`): a compact Markdown summary to paste into Claude,
+- [x] **Reports that scale to big schemas**: `report --group-by rule|table`, repeated findings folded into
+  one block (one explanation, then the list of fixes), a "start here" list of fixes, `--explain RULE` and
+  `--min-severity`
+- [x] **Context for AI assistants** (`dbsight context`): a compact Markdown summary to paste into Claude,
   Cursor, ChatGPT and the like: one line per table (columns, keys, rows, size), deduplicated findings with
-  stable ids (`F12`) and their SQL fixes, plus the caveats that prevent wrong conclusions (statistics age,
+  stable ids (`F-mpqt2`) and their SQL fixes, plus the caveats that prevent wrong conclusions (statistics age,
   notes, what dbsight already ruled out). `--focus TABLE --depth N` sends only part of a big database
+- [x] **Ignore findings by id + baseline file**: `[[ignore]] id = "F-mpqt2"` with a reason, and
+  `dbsight baseline` to accept the current findings as known debt, so `--fail-on` only counts new ones; stale
+  entries are reported (`--fail-on-stale`, `dbsight baseline --prune`)
+- [ ] **Sharper rules** (from comparing dbsight with a raw-SQL audit of a production database): quieter
+  `fk-without-index` (parent size and activity, audit columns like `*_by`), no `unused-index` on tables too small
+  for any index to be used, one fix instead of two contradictory ones when an unused partial index leads with the
+  FK columns, a runnable `no-primary-key` fix, and a milder `orphan-table` for isolated tables in active use
+- [ ] **Read-only enforced**: every transaction opened `READ ONLY` (connection poolers drop
+  `default_transaction_read_only`), SQLite files opened read-only
 - [ ] Docker image
 - [ ] **Supabase**: connect with the project's connection string (direct or pooler), handle its built-in
-  schemas (`auth`, `storage`, `realtime`...) and show Row Level Security policies in table details
+  schemas (`auth`, `storage`, `realtime`...), show Row Level Security policies in table details and infer
+  `user_id` / `*_by` links to `auth.users` or `profiles`
 - [ ] **Functions, procedures and triggers**: list them, link them to the tables they touch and show
   call counts and time (`pg_stat_user_functions`)
 - [ ] **Supabase Edge Functions**: inventory and invocation/error stats through the Supabase Management API
 - [ ] **Security checks**: tables exposed without Row Level Security, `SECURITY DEFINER` functions without a
   fixed `search_path`, broad grants to `PUBLIC`/`anon`, columns that look like plaintext secrets
+- [ ] **Table health**: dead rows and bloat (tables, indexes, TOAST), tables never vacuumed or analyzed,
+  updates that can't be HOT because an indexed column changes, sequential-scan-heavy tables
+- [ ] **Query workload** (`pg_stat_statements`): slowest queries and time spent per table, linked to the
+  graph, and index suggestions for filters and sorts that aren't foreign keys
+- [ ] **Supabase RLS and Realtime performance**: policies that call `auth.uid()` or a function once per row,
+  policy functions that scan other tables, tables published to Realtime with `REPLICA IDENTITY FULL`
 - [ ] **MCP server**: let AI agents query the schema, findings and view dependencies directly
 
 ## AI usage
@@ -410,6 +597,12 @@ send (see [CONTRIBUTING.md](https://github.com/LdevM/dbsight/blob/main/CONTRIBUT
 Contributions of every size are welcome: new rules, support and fixes for other
 databases, UI improvements, translations, docs. Start with [CONTRIBUTING.md](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md);
 adding a rule takes one function and one test.
+
+### Contributors
+
+Thanks to everyone who has contributed to dbsight:
+
+- [@flaviomartil](https://github.com/flaviomartil): when tables and indexes were last used, on PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16))
 
 ## License
 

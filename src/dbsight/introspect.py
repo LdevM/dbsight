@@ -447,14 +447,14 @@ def _collect_stats(conn, schema: Schema, default_schema, text) -> None:
         conn.rollback()
         schema.stats_days = None
         for t in schema.tables:
-            t.row_count = t.activity = t.reads = None
+            t.row_count = t.activity = t.reads = t.last_read = None
             t.total_bytes = t.index_bytes = None
             for ix in t.indexes:
-                ix.scans = ix.size_bytes = None
+                ix.scans = ix.size_bytes = ix.last_scan = None
         for v in schema.views:
             v.row_count = v.reads = v.total_bytes = v.index_bytes = None
             for ix in v.indexes:
-                ix.scans = ix.size_bytes = None
+                ix.scans = ix.size_bytes = ix.last_scan = None
     if dialect == "sqlite":
         _sqlite_sizes(conn, schema, text)
 
@@ -463,10 +463,20 @@ def _key(nsp: str, rel: str, default_schema) -> str:
     return rel if nsp == default_schema else f"{nsp}.{rel}"
 
 
+def _timestamp(value):
+    """Store scan timestamps as ISO strings so snapshots stay plain JSON."""
+    if value is None:
+        return None
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
 def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
     # Only the schemas being read: sizing every relation of a big catalog costs time.
     matviews = [v for v in schema.views if v.materialized]
     nsps = sorted({t.schema or default_schema for t in [*schema.tables, *matviews]})
+    # last_*_scan columns only exist on PostgreSQL 16+: older servers select NULL.
+    has_scan_times = (conn.dialect.server_version_info or (0,)) >= (16,)
+    last_read = "GREATEST(s.last_seq_scan, s.last_idx_scan)" if has_scan_times else "NULL"
     # reltuples is -1 until the table is first analyzed. n_live_tup is only a
     # fallback when positive: it reads 0 after a statistics reset even for
     # populated tables, and "0 rows" would wrongly suggest a dead table.
@@ -481,34 +491,38 @@ def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
             "CASE WHEN c.relkind = 'p' THEN (SELECT SUM(pg_total_relation_size(p.relid)) "
             "FROM pg_partition_tree(c.oid) p) ELSE pg_total_relation_size(c.oid) END, "
             "CASE WHEN c.relkind = 'p' THEN (SELECT SUM(pg_indexes_size(p.relid)) "
-            "FROM pg_partition_tree(c.oid) p) ELSE pg_indexes_size(c.oid) END "
+            "FROM pg_partition_tree(c.oid) p) ELSE pg_indexes_size(c.oid) END, "
+            f"{last_read} "
             "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
             "WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname = ANY(:nsps)"
         ),
         {"nsps": nsps},
     )
-    counts, activity, reads, sizes = {}, {}, {}, {}
-    for nsp, rel, est, act, rd, total, idx in rows:
+    counts, activity, reads, sizes, read_times = {}, {}, {}, {}, {}
+    for nsp, rel, est, act, rd, total, idx, when in rows:
         key = _key(nsp, rel, default_schema)
         counts[key] = None if est is None or est < 0 else int(est)
         activity[key] = int(act) if act is not None else None
         reads[key] = int(rd) if rd is not None else None
         sizes[key] = (_int(total), _int(idx))
+        read_times[key] = _timestamp(when)
     # Indexes backing a primary key, unique or exclusion constraint are left
     # without a scan count: they enforce something, so "unused" doesn't apply.
+    last_scan = "s.last_idx_scan" if has_scan_times else "NULL"
     rows = conn.execute(
         text(
             "SELECT s.schemaname, s.relname, s.indexrelname, s.idx_scan, "
             "EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = s.indexrelid "
-            "AND k.contype IN ('p', 'u', 'x')) "
+            f"AND k.contype IN ('p', 'u', 'x')), {last_scan} "
             "FROM pg_stat_user_indexes s"
         )
     )
-    scans = {}
-    for nsp, rel, ixname, n, constraint in rows:
+    scans, scan_times = {}, {}
+    for nsp, rel, ixname, n, constraint, when in rows:
         if n is not None and not constraint:
             scans[(_key(nsp, rel, default_schema), ixname)] = int(n)
+            scan_times[(_key(nsp, rel, default_schema), ixname)] = _timestamp(when)
     rows = conn.execute(
         text(
             "SELECT n.nspname, c.relname, ic.relname, "
@@ -532,10 +546,12 @@ def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
         t.row_count = counts.get(t.id)
         t.activity = activity.get(t.id)
         t.reads = reads.get(t.id)
+        t.last_read = read_times.get(t.id)
         t.total_bytes, t.index_bytes = sizes.get(t.id, (None, None))
         for ix in t.indexes:
             ix.scans = scans.get((t.id, ix.name))
             ix.size_bytes = ix_sizes.get((t.id, ix.name))
+            ix.last_scan = scan_times.get((t.id, ix.name))
     for v in matviews:  # pg_stat_user_tables covers materialized views too
         v.row_count = counts.get(v.id)
         v.reads = reads.get(v.id)
@@ -543,6 +559,7 @@ def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
         for ix in v.indexes:
             ix.scans = scans.get((v.id, ix.name))
             ix.size_bytes = ix_sizes.get((v.id, ix.name))
+            ix.last_scan = scan_times.get((v.id, ix.name))
 
 
 MYSQL_INDEX_STATS_NOTE = (

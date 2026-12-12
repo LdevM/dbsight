@@ -14,6 +14,8 @@ variables at a database you care about.
 from __future__ import annotations
 
 import os
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -183,6 +185,36 @@ def _run(url: str, statements: list[str]) -> None:
 
 
 @pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_last_used_timestamps(dialect):
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    _load_fixture(url)
+    if dialect == "postgresql":
+        # Force one index scan and one sequential scan, then flush the counters.
+        _run(url, [
+            "SET enable_seqscan = off",
+            "SELECT name FROM products WHERE name = 'nonexistent'",
+            "RESET enable_seqscan",
+            "SELECT COUNT(*) FROM products",
+            "SELECT pg_stat_force_next_flush()",
+        ])
+
+    schema = introspect(url)
+    products = schema.table("products")
+    [ix] = [ix for ix in products.indexes if ix.name == "ix_products_name"]
+    if dialect == "postgresql":  # last_*_scan columns exist from PostgreSQL 16 on
+        assert isinstance(ix.last_scan, str) and isinstance(products.last_read, str)
+        scanned = datetime.fromisoformat(ix.last_scan)
+        read = datetime.fromisoformat(products.last_read)
+        assert scanned <= read <= datetime.now(timezone.utc)
+        assert (datetime.now(timezone.utc) - read).total_seconds() < 3600
+    else:
+        assert ix.last_scan is None and products.last_read is None
+    assert schema.notes == []
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
 def test_live_views(dialect):
     url = TARGETS[dialect]
     if not url:
@@ -282,3 +314,108 @@ reason = "append-only"
     assert (ignored["rule"], ignored["table"], ignored["reason"]) == ("no-primary-key", "audit_log", "append-only")
     assert any(f["rule"] == "hub-table" for f in report["findings"])
     assert main(["report", url, "--config", str(cfg), "--no-config", "--fail-on", "high"]) == 1
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_report_layout(dialect, tmp_path, capsys):
+    """Folding, grouping and filters on a real database: every finding still shows up."""
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    _load_fixture(url)
+    import json
+
+    from dbsight.cli import main
+
+    main(["report", url, "--no-config", "-f", "json"])
+    data = json.loads(capsys.readouterr().out)
+    findings = data["findings"]
+    assert findings and set(data["rules"]) == {f["rule"] for f in findings}
+    for args in ([], ["--group-by", "rule", "-v"], ["--group-by", "table"], ["-f", "markdown"]):
+        main(["report", url, "--no-config", *args])
+        out = capsys.readouterr().out
+        for f in findings:
+            label = f["subject"] or f["table"]
+            fix = f["suggestion"].splitlines()[-1] if f["suggestion"] else "\0"  # -v: the script is the list
+            assert label in out or f["title"] in out or f["title"].replace("`", "") in out or fix in out, (args, f)
+    main(["report", url, "--no-config", "--min-severity", "high", "--top", "0"])
+    out = capsys.readouterr().out
+    lower = [f for f in findings if f["severity"] != "high"]
+    assert ("Hidden:" in out) == bool(lower)
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_context(dialect, tmp_path, capsys):
+    """dbsight context on a real database: every table and finding, ids equal to the
+    JSON report's and to a snapshot's, never the URL."""
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    _load_fixture(url)
+    import json
+
+    from dbsight.cli import main
+
+    main(["report", url, "--no-config", "-f", "json"])
+    data = json.loads(capsys.readouterr().out)
+    main(["context", url, "--no-config"])
+    out = capsys.readouterr().out
+    assert url.split("://", 1)[1].split("@")[0] not in out  # no user:password
+    for t in data["schema"]["tables"]:
+        assert f"- {t['name']}" in out, t["name"]
+    for f in data["findings"]:
+        assert f["id"] in out, f
+    assert "## Caveats" in out
+    snap = tmp_path / "schema.json"
+    main(["export", url, "--no-config", "-f", "schema", "-o", str(snap)])
+    capsys.readouterr()
+    main(["context", str(snap), "--no-config"])
+    from_snapshot = capsys.readouterr().out
+    assert sorted(re.findall(r"F-\w+", from_snapshot)) == sorted(re.findall(r"F-\w+", out))
+    main(["context", url, "--no-config", "--focus", "orders", "--depth", "1"])
+    focused = capsys.readouterr().out
+    assert "- users" in focused and "- order_items" in focused and "- audit_log" not in focused
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_baseline(dialect, tmp_path, capsys):
+    """A baseline from a real database: same bytes from the live database and from a
+    snapshot, 0 new findings with it, a migration's new problem fails, a fixed one is stale."""
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    _load_fixture(url)
+    import json
+
+    from dbsight.cli import main
+
+    live, again, snap_base = tmp_path / "live.json", tmp_path / "again.json", tmp_path / "snap.json"
+    snap = tmp_path / "schema.json"
+    assert main(["baseline", url, "--no-config", "-o", str(live)]) == 0
+    assert main(["baseline", url, "--no-config", "-o", str(again)]) == 0
+    main(["export", url, "--no-config", "-f", "schema", "-o", str(snap)])
+    assert main(["baseline", str(snap), "--no-config", "-o", str(snap_base)]) == 0
+    assert live.read_bytes() == again.read_bytes() == snap_base.read_bytes()
+    assert url.split("://", 1)[1].split("@")[0] not in live.read_text()  # no user:password
+    capsys.readouterr()
+
+    assert main(["report", url, "--no-config", "--baseline", str(live), "--fail-on", "low", "-f", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["findings"] == [] and data["stale"] == []
+    assert len(data["accepted"]) == len(json.loads(live.read_text())["entries"])
+
+    # a migration adds a table without a primary key, and fixes audit_log's missing one
+    pk_fix = {"postgresql": "ALTER TABLE audit_log ADD COLUMN id SERIAL PRIMARY KEY",
+              "mysql": "ALTER TABLE audit_log ADD COLUMN id INT AUTO_INCREMENT PRIMARY KEY"}[dialect]
+    _run(url, ["CREATE TABLE scratch (note VARCHAR(20))", pk_fix])
+    try:
+        assert main(["report", url, "--no-config", "--baseline", str(live), "--fail-on", "high", "-f", "json"]) == 1
+        data = json.loads(capsys.readouterr().out)
+        assert ("no-primary-key", "scratch") in {(f["rule"], f["table"]) for f in data["findings"]}
+        stale = {(e["rule"], e["table"]) for e in data["stale"] if e["checked"]}
+        assert ("no-primary-key", "audit_log") in stale
+        assert main(["baseline", url, "--no-config", "-o", str(live), "--prune"]) == 0
+        entries = {(e["rule"], e["table"]) for e in json.loads(live.read_text())["entries"]}
+        assert ("no-primary-key", "scratch") in entries and ("no-primary-key", "audit_log") not in entries
+    finally:
+        _run(url, ["DROP TABLE scratch"])

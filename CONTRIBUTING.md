@@ -75,6 +75,8 @@ flag columns named `password` that are stored as plain `VARCHAR`.
                        detail="Explain why it matters and what to check, in one or two sentences.",
                        suggestion=None,           # SQL fix when there is one; use ctx.q() to quote names
                        tables=[t.id],             # every table involved (used to highlight the graph)
+                       subject=f"{t.id}.{c.name}",  # short label in folded lists (default: the table)
+                       facts=c.type,              # only what's specific to this finding, e.g. "~9,000 rows"
                    )
    ```
 
@@ -85,7 +87,10 @@ flag columns named `password` that are stored as plain `VARCHAR`.
    `Thresholds` in `analysis.py` and users can change it in `[thresholds]` of `dbsight.toml`
    (also add it to the `dbsight init` template in `config.py` and to both READMEs).
 
-2. **Register it** by adding it to the `RULES` list at the bottom of the file.
+2. **Register it** by adding it to the `RULES` list at the bottom of the file, and give it a
+   `RuleDoc` in `RULE_DOCS` right below: a plural heading (`"Plain-text password columns"`) and the
+   generic *why*, without table names. When the rule fires several times, reports print that text
+   once and then each finding's `subject` and `facts` (a test checks every rule has one).
 
 3. **Test it** in `tests/test_analysis.py`, with a small hand-made `Schema` (see the
    `tbl()` helper) covering one case that should fire and one that shouldn't.
@@ -149,6 +154,20 @@ we ask is the same as for any contribution, with a little extra care:
 - Add or update tests for behavior changes.
 - For UI changes, attach a screenshot or a short GIF.
 - Write commit messages in the imperative ("Add unused-index rule"), in English or Portuguese.
+
+## What to expect from a review
+
+- **A first reply within 24 hours** on new pull requests and issues (a review, a question, or at least
+  "thanks, looking at it"). If we miss that, a friendly ping on the PR is welcome.
+- **CI on your first PR** waits for a maintainer to approve the run (a GitHub rule for first-time
+  contributors); we do that with the first reply.
+- **Clear comments**: each one says whether it blocks the merge (`issue (blocking):`) or is just an idea
+  (`suggestion (non-blocking):`, `nit:`). Anything not marked blocking can be left for later.
+- **Help to finish**: if `main` moved under your PR or only a small fix is missing, we can push it to your
+  branch ourselves (keep "Allow edits by maintainers" on); your authorship stays.
+- **Severity changes and new rules** are agreed in the issue before the code, so nobody spends time on an
+  approach that won't be merged.
+- **Credit**: merged contributions are thanked by name in the CHANGELOG and the release notes, and listed under "Contributors" in the README.
 
 By contributing you agree that your work is licensed under the project's [MIT license](LICENSE),
 and to follow our [Code of Conduct](CODE_OF_CONDUCT.md).

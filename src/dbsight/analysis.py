@@ -13,11 +13,13 @@ listing it in ``RULES``. See CONTRIBUTING.md.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
+from .baseline import Baseline, BaselineEntry
 from .model import Index, Schema, Table, View
 
 SEVERITIES = ("high", "medium", "low", "info")
@@ -35,17 +37,25 @@ class Thresholds:
     isolated_cluster_min_tables: int = 2  # isolated-cluster: islands at least this big
 
 
+class IgnoreError(ValueError):
+    """An ``[[ignore]]`` id that now matches more than one finding."""
+
+
 @dataclass
 class Ignore:
     """Hide findings of ``rule`` ("*" = every rule), on every table or only on tables
-    whose name or ``schema.name`` matches one of the ``tables`` globs."""
+    whose name or ``schema.name`` matches one of the ``tables`` globs; or, with ``ids``,
+    exactly the findings with these stable ids (``rule`` and ``tables`` are then unused)."""
 
-    rule: str
+    rule: str = "*"
     tables: list[str] | None = None
     reason: str | None = None
     source: str = "cli"  # "cli" (--ignore) or the config file it came from
+    ids: list[str] | None = None
 
     def matches(self, f: Finding) -> bool:
+        if self.ids is not None:
+            return f.id in self.ids
         if self.rule not in ("*", f.rule):
             return False
         if self.tables is None:
@@ -75,6 +85,20 @@ class Finding:
     detail: str
     suggestion: str | None = None
     tables: list[str] = field(default_factory=list)  # every table involved
+    # Short label for lists of findings of one rule, e.g. "orders(user_id)"; default: the table.
+    subject: str | None = None
+    # What only this finding says, next to the rule's generic text (RULE_DOCS), e.g. "~9,000 rows".
+    facts: str | None = None
+    # Stable id ("F-7k2mq"), the same on every run while the finding is about the same
+    # thing: a hash of the rule, the table and the subject (see ``assign_ids``).
+    id: str | None = None
+    # Set when the baseline accepted this finding at a lower severity: it got worse,
+    # so it counts as new again.
+    baseline_severity: str | None = None
+
+    @property
+    def label(self) -> str:
+        return self.subject or self.table or self.title
 
 
 @dataclass
@@ -90,6 +114,46 @@ class IgnoredFinding:
 
 
 @dataclass
+class AcceptedFinding:
+    """A finding the baseline file accepted as known debt: listed, never counted."""
+
+    finding: Finding
+    reason: str | None = None
+
+    def to_dict(self) -> dict:
+        return {**asdict(self.finding), "reason": self.reason}
+
+
+@dataclass
+class StaleEntry:
+    """A baseline entry or an ``[[ignore]]`` id that no finding matches any more: the
+    problem was fixed, or what it was about changed. ``checked`` is False when the run
+    couldn't tell (the rule didn't run, or the table wasn't read)."""
+
+    kind: str  # "baseline" or "ignore"
+    id: str | None
+    source: str  # the file it's in
+    rule: str | None = None
+    table: str | None = None
+    subject: str | None = None
+    reason: str | None = None
+    severity: str | None = None  # baseline entries: the severity they were accepted at
+    checked: bool = True
+    why: str = "no finding matches it any more: fixed, or the table or columns changed"
+
+    @property
+    def what(self) -> str:
+        return " ".join(x for x in (self.rule, self.subject or self.table) if x)
+
+    @property
+    def label(self) -> str:
+        return f"{self.id} ({self.what})" if self.id and self.what else self.id or self.what
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
 class Report:
     schema: Schema
     edges: list[Edge]
@@ -98,6 +162,12 @@ class Report:
     degree: dict[str, int]  # declared relations per table (in + out, self refs excluded)
     ignored: list[IgnoredFinding] = field(default_factory=list)
     config: str | None = None  # config file the run used, for the record
+    accepted: list[AcceptedFinding] = field(default_factory=list)  # in the baseline: known debt
+    stale: list[StaleEntry] = field(default_factory=list)  # baseline entries / ignore ids matching nothing
+    baseline: str | None = None  # baseline file the run used
+    # Rules that couldn't run on this schema and why (e.g. no usage statistics), so
+    # "nothing found" isn't mistaken for "checked and fine".
+    not_checked: dict[str, str] = field(default_factory=dict)
 
     @property
     def orphans(self) -> list[str]:
@@ -127,6 +197,10 @@ class Report:
             out["view_dependencies"] = sum(1 for e in self.edges if e.kind == "view")
         if self.ignored:
             out["ignored_findings"] = len(self.ignored)
+        if self.baseline:
+            out["accepted_findings"] = len(self.accepted)
+        if self.stale:
+            out["stale_entries"] = sum(1 for e in self.stale if e.checked)
         return out
 
     def to_dict(self) -> dict:
@@ -137,11 +211,21 @@ class Report:
             "schema": self.schema.to_dict(),
             "edges": [asdict(e) for e in self.edges],
             "findings": [asdict(f) for f in self.findings],
+            "rules": rule_docs(self.all_findings),
             "components": self.components,
             "degree": self.degree,
             "ignored": [i.to_dict() for i in self.ignored],
+            "accepted": [a.to_dict() for a in self.accepted],
+            "stale": [e.to_dict() for e in self.stale],
+            "not_checked": self.not_checked,
             "config": self.config,
+            "baseline": self.baseline,
         }
+
+    @property
+    def all_findings(self) -> list[Finding]:
+        """Every finding the rules produced: counted, ignored or accepted."""
+        return self.findings + [i.finding for i in self.ignored] + [a.finding for a in self.accepted]
 
 
 # --------------------------------------------------------------------------- #
@@ -381,6 +465,7 @@ def rule_no_primary_key(ctx: Context) -> Iterable[Finding]:
                 "replication and many ORMs won't work on this table.",
                 f"ALTER TABLE {ctx.q(t.id)} ADD PRIMARY KEY (<column>);",
                 [t.id],
+                facts=_rows(t),
             )
 
 
@@ -405,6 +490,7 @@ def rule_orphan_table(ctx: Context) -> Iterable[Finding]:
                 "(see the inferred-relation findings).",
                 None,
                 [t.id, *others],
+                facts="columns suggest links to " + ", ".join(f"`{o}`" for o in others),
             )
         elif t.row_count == 0 and t.activity:
             yield Finding(
@@ -417,6 +503,7 @@ def rule_orphan_table(ctx: Context) -> Iterable[Finding]:
                 "relationship to the rows it refers to.",
                 None,
                 [t.id],
+                facts=f"empty, but {t.activity:,} reads/writes",
             )
         elif t.row_count == 0:
             unused = (" and the database recorded no reads or writes on it since statistics "
@@ -429,6 +516,7 @@ def rule_orphan_table(ctx: Context) -> Iterable[Finding]:
                 "migration. Search the code for it before dropping.",
                 f"-- after confirming no code uses it:\nDROP TABLE {ctx.q(t.id)};",
                 [t.id],
+                facts="empty" + (", no reads or writes" if t.activity == 0 else ""),
             )
         else:
             rows = f" It holds ~{t.row_count:,} rows." if t.row_count else ""
@@ -440,6 +528,7 @@ def rule_orphan_table(ctx: Context) -> Iterable[Finding]:
                 "document why it stands alone; if it isn't, archive and drop it.",
                 None,
                 [t.id],
+                facts=_rows(t),
             )
 
 
@@ -488,6 +577,8 @@ def rule_fk_without_index(ctx: Context) -> Iterable[Finding]:
             + " An index on the FK column(s) usually fixes slow joins and lock contention." + size_note,
             f"CREATE INDEX {ctx.q(ix_name)} ON {ctx.q(t.id)} ({cols});",
             [t.id, e.target],
+            subject=f"{t.id}({', '.join(e.columns)})",
+            facts=", ".join(filter(None, [f"references `{e.target}`", _rows(t)])),
         )
 
 
@@ -504,6 +595,8 @@ def rule_inferred_relation(ctx: Context) -> Iterable[Finding]:
             f"ALTER TABLE {ctx.q(e.source)} ADD CONSTRAINT {ctx.q(fk_name)}\n"
             f"  FOREIGN KEY ({ctx.q(col)}) REFERENCES {ctx.q(e.target)} ({ctx.q(e.ref_columns[0])});",
             [e.source, e.target],
+            subject=f"{e.source}.{col}",
+            facts=f"looks like a reference to `{e.target}`",
         )
 
 
@@ -529,6 +622,8 @@ def rule_fk_type_mismatch(ctx: Context) -> Iterable[Finding]:
                      if _is_mysql(ctx.dialect) else
                      f"ALTER TABLE {ctx.q(src.id)} ALTER COLUMN {ctx.q(c)} TYPE {b.type};"),
                     [src.id, dst.id],
+                    subject=f"{src.id}.{c}",
+                    facts=f"{a.type}, references `{dst.id}.{rc}` ({b.type})",
                 )
 
 
@@ -557,6 +652,20 @@ def _frees(t: Table, name: str) -> str:
     if ix is None or not ix.size_bytes:
         return ""
     return f" Dropping it frees ~{human_bytes(ix.size_bytes)}."
+
+
+def _size(t: Table, name: str) -> str:
+    """", 120 MB" for an index of known size."""
+    ix = next((ix for ix in t.indexes if ix.name == name), None)
+    return _bytes(ix.size_bytes if ix else None)
+
+
+def _bytes(n: int | None) -> str:
+    return f", {human_bytes(n)}" if n else ""
+
+
+def _rows(t: Table) -> str | None:
+    return f"~{t.row_count:,} rows" if t.row_count else None
 
 
 def _redundant_indexes(t: Table) -> Iterable[tuple[str, list[str], str, list[str], str]]:
@@ -602,6 +711,9 @@ def rule_redundant_index(ctx: Context) -> Iterable[Finding]:
                 + _frees(t, name_a),
                 _drop_index_sql(ctx, t, name_a),
                 [t.id],
+                subject=f"{t.id}.{name_a}",
+                facts=f"on `{t.id}`: ({', '.join(cols_a)}) {reason} `{name_b}` ({', '.join(cols_b)})"
+                + _size(t, name_a),
             )
 
 
@@ -645,6 +757,9 @@ def rule_unused_index(ctx: Context) -> Iterable[Finding]:
                 "-- after checking replicas and rare jobs:\n"
                 + _drop_index_sql(ctx, t, ix.name, concurrently=True),
                 [t.id],
+                subject=f"{t.id}.{ix.name}",
+                facts=f"on `{t.id}` ({', '.join(ix.columns)}), table read {t.reads:,} times"
+                + _size(t, ix.name),
             )
 
 
@@ -669,6 +784,7 @@ def rule_unread_table(ctx: Context) -> Iterable[Finding]:
                 + size,
                 None,
                 [t.id],
+                facts=f"{writes:,} rows written, 0 reads" + _bytes(t.total_bytes),
             )
         elif t.row_count:
             yield Finding(
@@ -679,6 +795,7 @@ def rule_unread_table(ctx: Context) -> Iterable[Finding]:
                 "search the code for it, then archive and drop it." + size,
                 None,
                 [t.id],
+                facts=f"~{t.row_count:,} rows, no reads or writes" + _bytes(t.total_bytes),
             )
 
 
@@ -702,6 +819,7 @@ def rule_unread_materialized_view(ctx: Context) -> Iterable[Finding]:
             "counted here) before dropping it.",
             f"-- after confirming nothing queries it:\nDROP MATERIALIZED VIEW {ctx.q(v.id)};",
             [v.id],
+            facts=human_bytes(v.total_bytes) if v.total_bytes else None,
         )
 
 
@@ -742,6 +860,7 @@ def rule_circular_dependency(ctx: Context) -> Iterable[Finding]:
             "constraints or nullable FKs. Make sure the cycle is intentional.",
             None,
             comp,
+            subject=" ↔ ".join(comp),
         )
 
 
@@ -761,6 +880,7 @@ def rule_isolated_cluster(ctx: Context) -> Iterable[Finding]:
             "that lost its link to the core model.",
             None,
             comp,
+            subject=", ".join(comp),
         )
 
 
@@ -775,6 +895,7 @@ def rule_hub_table(ctx: Context) -> Iterable[Finding]:
             "performance ripple across the whole database; keep it lean and well indexed.",
             None,
             [tid],
+            facts=f"{deg} relationships",
         )
 
 
@@ -788,6 +909,7 @@ def rule_wide_table(ctx: Context) -> Iterable[Finding]:
                 "moving rarely used or optional columns into a 1:1 side table.",
                 None,
                 [t.id],
+                facts=f"{len(t.columns)} columns",
             )
 
 
@@ -832,12 +954,175 @@ def rule_name(rule: Rule) -> str:
 RULE_NAMES = sorted(rule_name(r) for r in RULES)
 
 
+@dataclass(frozen=True)
+class RuleDoc:
+    """What a rule means, said once: reports print it above a list of its findings
+    instead of repeating it for each one (the findings' own ``facts`` say the rest)."""
+
+    summary: str  # a plural heading: "Foreign keys without an index"
+    why: str
+
+
+RULE_DOCS: dict[str, RuleDoc] = {
+    "no-primary-key": RuleDoc(
+        "Tables without a primary key",
+        "Without a primary key rows can't be uniquely identified: duplicates creep in, updates/deletes "
+        "by row are unreliable, and logical replication and many ORMs won't work on the table."),
+    "orphan-table": RuleDoc(
+        "Isolated tables",
+        "Nothing references these tables and they reference nothing. Empty ones nobody touches are "
+        "likely dead weight from an old feature or migration (search the code before dropping them); "
+        "empty ones with activity are probably transient (queues, locks); ones with data may be logs "
+        "or lookups worth documenting; ones whose columns name other tables are probably missing "
+        "foreign keys (see inferred-relation)."),
+    "fk-without-index": RuleDoc(
+        "Foreign keys without an index",
+        "Joins along the foreign key, and every DELETE/UPDATE on the referenced table, must scan the "
+        "referencing table to check the constraint. An index on the FK column(s) usually fixes slow "
+        "joins and lock contention. On small tables it's cheap to ignore until they grow."),
+    "inferred-relation": RuleDoc(
+        "Columns that look like undeclared foreign keys",
+        "The column name matches another table, but there is no constraint. Orphaned rows can "
+        "accumulate silently, and tools (and people) can't see the relationship. Clean invalid "
+        "values first, then add the constraint and an index."),
+    "fk-type-mismatch": RuleDoc(
+        "Foreign keys with a different type than the column they reference",
+        "Columns on both sides of a relationship should have the same type. Mismatches force implicit "
+        "casts on joins (which can prevent index use) and can overflow, e.g. an INTEGER pointing at a "
+        "BIGINT id, or a VARCHAR holding numeric ids."),
+    "redundant-index": RuleDoc(
+        "Redundant indexes",
+        "Another index on the same table has the same columns, or starts with them, so it already "
+        "serves the same lookups. The redundant one only costs disk space and slows down writes."),
+    "unused-index": RuleDoc(
+        "Indexes that were never used",
+        "The database recorded no scans of these indexes since statistics were last reset, while their "
+        "tables were read. Every write still has to maintain them. Before dropping one, check read "
+        "replicas (their usage isn't counted here) and rare jobs such as month-end reports."),
+    "unread-table": RuleDoc(
+        "Tables nothing reads",
+        "The database recorded no reads of these tables since statistics were last reset. Tables that "
+        "are only written are expected for audit logs, outboxes and archives; otherwise something keeps "
+        "producing data no feature uses. Tables with data and no activity at all may be left over from "
+        "an old feature."),
+    "unread-materialized-view": RuleDoc(
+        "Materialized views nothing reads",
+        "The database recorded no reads of these materialized views since statistics were last reset, "
+        "but every REFRESH MATERIALIZED VIEW still recomputes them. Check scheduled jobs and reports "
+        "(and read replicas, whose reads aren't counted here) before dropping one."),
+    "circular-dependency": RuleDoc(
+        "Circular references",
+        "These tables reference each other in a cycle. Inserting, deleting, truncating and restoring "
+        "them requires deferred constraints or nullable FKs. Make sure the cycle is intentional."),
+    "isolated-cluster": RuleDoc(
+        "Islands of tables disconnected from the main model",
+        "These tables only relate to each other. That can be a separate bounded context (fine, maybe "
+        "worth its own schema) or a feature that lost its link to the core model."),
+    "hub-table": RuleDoc(
+        "Hub tables",
+        "Many tables depend on these. Changes to them, locks on them and their performance ripple "
+        "across the whole database; keep them lean and well indexed."),
+    "wide-table": RuleDoc(
+        "Wide tables",
+        "Very wide tables make every row (and every cache page) heavier. Consider moving rarely used "
+        "or optional columns into a 1:1 side table."),
+    "empty-table": RuleDoc(
+        "Empty tables",
+        "These tables have relationships but no rows (or the database hasn't collected statistics "
+        "yet). Check whether the features behind them are still alive."),
+}
+
+_DESTRUCTIVE = re.compile(r"\bDROP\s+(TABLE|INDEX|MATERIALIZED\s+VIEW)\b", re.IGNORECASE)
+
+
+def is_destructive(f: Finding) -> bool:
+    """True when the suggested fix drops something: never offered as a first step."""
+    return bool(f.suggestion and _DESTRUCTIVE.search(f.suggestion))
+
+
+def rule_docs(findings: Iterable[Finding]) -> dict[str, dict]:
+    """The RULE_DOCS entries of the rules these findings come from, for JSON outputs."""
+    return {r: asdict(RULE_DOCS[r]) for r in sorted({f.rule for f in findings}) if r in RULE_DOCS}
+
+
+_ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"  # Crockford base32: no i, l, o, u
+ID_LENGTH = 5
+
+
+def _finding_key(f: Finding) -> str:
+    """What a finding is about. Built only from structure (rule, table, columns, index
+    names), never from statistics or severity, so the id survives traffic changes."""
+    return f"{f.rule}|{f.table or ''}|{f.subject or ''}"
+
+
+def _hash_id(key: str, length: int) -> str:
+    n = int.from_bytes(hashlib.sha1(key.encode("utf-8")).digest()[:8], "big")
+    chars = []
+    for _ in range(length):
+        chars.append(_ID_ALPHABET[n & 31])
+        n >>= 5
+    return "F-" + "".join(chars)
+
+
+def assign_ids(findings: Iterable[Finding]) -> None:
+    """Give each finding its stable id. Two findings with the same key (e.g. the same
+    foreign key declared twice) are told apart by their order; on the rare clash of two
+    different keys, both ids get longer until they differ."""
+    findings = list(findings)
+    keys: list[str] = []
+    seen: dict[str, int] = {}
+    for f in findings:
+        k = _finding_key(f)
+        seen[k] = seen.get(k, 0) + 1
+        keys.append(k if seen[k] == 1 else f"{k}#{seen[k]}")
+    length = {k: ID_LENGTH for k in keys}
+    while True:
+        by_id: dict[str, list[str]] = {}
+        for k in keys:
+            by_id.setdefault(_hash_id(k, length[k]), []).append(k)
+        clashes = [ks for ks in by_id.values() if len(ks) > 1]
+        if not clashes:
+            break
+        for ks in clashes:
+            for k in ks:
+                length[k] += 1
+    for f, k in zip(findings, keys, strict=True):
+        f.id = _hash_id(k, length[k])
+
+
+USAGE_RULES = ("unused-index", "unread-table", "unread-materialized-view")
+
+
+def not_checked(schema: Schema, thresholds: Thresholds | None = None) -> dict[str, str]:
+    """Rules that had nothing to work with on this schema, and why."""
+    th = thresholds or Thresholds()
+    out: dict[str, str] = {}
+    objs = [*schema.tables, *(v for v in schema.views if v.materialized)]
+    has_usage = any(o.reads is not None for o in objs)
+    if not has_usage:
+        why = "no usage statistics (dbsight reads them on PostgreSQL only, and not with --no-stats)"
+        out.update(dict.fromkeys(USAGE_RULES, why))
+    elif schema.stats_days is not None and schema.stats_days < th.min_stats_days:
+        why = (f"usage statistics cover only {schema.stats_days:g} days "
+               f"(need {th.min_stats_days}, see min-stats-days)")
+        out.update(dict.fromkeys(USAGE_RULES, why))
+    if not schema.views_included:
+        out.setdefault("unread-materialized-view", "views were not read (--no-views or an old snapshot)")
+    if all(t.row_count is None for t in schema.tables):
+        out["empty-table"] = "no row counts (tables never analyzed, or read with --no-stats)"
+    return out
+
+
 def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[str | Ignore] = (),
-            thresholds: Thresholds | None = None) -> Report:
+            thresholds: Thresholds | None = None, baseline: Baseline | None = None,
+            exclude: Iterable[str] = ()) -> Report:
     """Build the relationship graph and run every rule.
 
     ``ignore`` takes rule names (as ``--ignore`` does) or :class:`Ignore` entries; the
-    findings they hide end up in ``Report.ignored`` instead of ``Report.findings``."""
+    findings they hide end up in ``Report.ignored`` instead of ``Report.findings``.
+    Findings in ``baseline`` end up in ``Report.accepted``, unless they got worse.
+    Baseline entries and ignore ids that match nothing end up in ``Report.stale``;
+    ``exclude`` (the -x globs) tells a fixed finding from one on a table left out."""
     declared = declared_edges(schema)
     # Drop FKs pointing outside the analyzed set (e.g. excluded tables or other schemas).
     known = {t.id for t in schema.tables}
@@ -845,27 +1130,48 @@ def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[st
     edges = declared + inferred_edges(schema, declared) + view_edges(schema)
 
     ctx = Context(schema, edges, thresholds)
-    ignores = [i if isinstance(i, Ignore) else Ignore(i) for i in ignore]
-    findings: list[Finding] = []
-    ignored: list[IgnoredFinding] = []
-    for rule in rules or RULES:
-        for f in rule(ctx):
-            hit = next((i for i in ignores if i.matches(f)), None)
-            if hit:
-                ignored.append(IgnoredFinding(f, hit.source, hit.reason))
-            else:
-                findings.append(f)
-
+    every = rules is None or len(rules) == len(RULES)
+    rules = rules or RULES
+    produced = [f for rule in rules for f in rule(ctx)]
     if schema.dialect == "sqlite":
-        for f in findings + [i.finding for i in ignored]:
+        for f in produced:
             if f.suggestion and re.search(r"ADD PRIMARY KEY|ADD CONSTRAINT|ALTER COLUMN", f.suggestion):
                 f.suggestion = "-- SQLite: apply by recreating the table (sqlite.org/lang_altertable.html)\n" + f.suggestion
 
     order = {s: i for i, s in enumerate(SEVERITIES)}
-    def key(f: Finding) -> tuple:
-        return (order[f.severity], f.rule, f.table or "")
-    findings.sort(key=key)
-    ignored.sort(key=lambda i: key(i.finding))
+    produced.sort(key=lambda f: (order[f.severity], f.rule, f.table or ""))
+    assign_ids(produced)  # before ignoring: [[ignore]] may name findings by id
+    report_not_checked = not_checked(schema, thresholds)
+    stale: list[StaleEntry] = []
+
+    ignores, missing_ids = _resolve_ids([i if isinstance(i, Ignore) else Ignore(i) for i in ignore], produced)
+    findings: list[Finding] = []
+    ignored: list[IgnoredFinding] = []
+    for f in produced:
+        hit = next((i for i in ignores if i.matches(f)), None)
+        if hit:
+            ignored.append(IgnoredFinding(f, hit.source, hit.reason))
+        else:
+            findings.append(f)
+    # An id says nothing about its rule, so it's only stale for sure when every rule ran.
+    # Usage rules never produce findings off PostgreSQL: no id can name one there.
+    skipped = sorted(r for r in report_not_checked if schema.dialect == "postgresql" or r not in USAGE_RULES)
+    unsure = "" if every and not skipped else (
+        "some rules weren't checked: " + ", ".join(skipped) if skipped else "not every rule ran")
+    for ig, i in missing_ids:
+        stale.append(StaleEntry("ignore", i, ig.source, reason=ig.reason, checked=not unsure,
+                                **({"why": unsure} if unsure else {})))
+
+    accepted: list[AcceptedFinding] = []
+    if baseline is not None:
+        findings, accepted, leftover = apply_baseline(baseline, findings)
+        # An entry whose finding an ignore hides isn't stale: the finding is still there.
+        _, leftover = Baseline(leftover).match([i.finding for i in ignored])
+        ran = {rule_name(r) for r in rules}
+        for e in leftover:
+            why = _unchecked(e, schema, ran, report_not_checked, list(exclude))
+            stale.append(StaleEntry("baseline", e.id, baseline.label, e.rule, e.table, e.subject, e.reason,
+                                    e.severity, checked=why is None, **({"why": why} if why else {})))
     return Report(
         schema=schema,
         edges=edges,
@@ -873,4 +1179,76 @@ def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[st
         components=connected_components(ctx.tables, ctx.declared),
         degree=ctx.degree,
         ignored=ignored,
+        not_checked=report_not_checked,
+        accepted=accepted,
+        stale=stale,
+        baseline=baseline.label if baseline is not None else None,
     )
+
+
+def apply_baseline(baseline: Baseline, findings: list[Finding]
+                   ) -> tuple[list[Finding], list[AcceptedFinding], list[BaselineEntry]]:
+    """Split findings into (still counted, accepted, entries that matched nothing). A
+    finding more severe than its entry stays counted, marked with ``baseline_severity``."""
+    matched, leftover = baseline.match(findings)
+    kept: list[Finding] = []
+    accepted: list[AcceptedFinding] = []
+    for n, f in enumerate(findings):
+        e = matched.get(n)
+        if e is None:
+            kept.append(f)
+        elif SEVERITIES.index(f.severity) < SEVERITIES.index(e.severity):
+            f.baseline_severity = e.severity
+            note = f"was {e.severity} in the baseline"
+            f.facts = f"{f.facts}; {note}" if f.facts else note
+            kept.append(f)
+        else:
+            accepted.append(AcceptedFinding(f, e.reason))
+    return kept, accepted, leftover
+
+
+def _resolve_ids(ignores: list[Ignore], findings: list[Finding]) -> tuple[list[Ignore], list[tuple[Ignore, str]]]:
+    """Turn each ignore id into the full id it names. An id may be a prefix: ids grow
+    longer when two keys clash, and the longer id starts with the shorter one."""
+    have = {f.id for f in findings if f.id}
+    out: list[Ignore] = []
+    missing: list[tuple[Ignore, str]] = []
+    for ig in ignores:
+        if ig.ids is None:
+            out.append(ig)
+            continue
+        full = []
+        for i in ig.ids:
+            if i in have:
+                full.append(i)
+                continue
+            longer = sorted(x for x in have if x.startswith(i))
+            if len(longer) == 1:
+                full.append(longer[0])
+            elif longer:
+                raise IgnoreError(f"[[ignore]] id {i} ({ig.source}) now matches {len(longer)} findings: "
+                                  f"{', '.join(longer)}. Use the longer id of the one you mean.")
+            else:
+                missing.append((ig, i))
+        out.append(replace(ig, ids=full))
+    return out, missing
+
+
+def _unchecked(e: BaselineEntry, schema: Schema, ran: set[str], not_run: dict[str, str],
+               exclude: list[str]) -> str | None:
+    """Why this run can't say an entry is stale, or None if it can."""
+    if e.rule not in ran:
+        return "its rule didn't run here"
+    if e.rule in not_run:
+        return f"its rule wasn't checked: {not_run[e.rule]}"
+    if e.table:
+        names = (e.table, e.table.rsplit(".", 1)[-1])
+        if any(fnmatch.fnmatchcase(n, p) for n in names for p in exclude):
+            return "its table is excluded (-x / exclude)"
+        objs = [t.id for t in schema.tables] + [v.id for v in schema.views]
+        if e.table not in objs:
+            def qual(name: str) -> str:
+                return name.rsplit(".", 1)[0] if "." in name else ""
+            if qual(e.table) not in {qual(o) for o in objs}:
+                return "its table's schema wasn't read"
+    return None
