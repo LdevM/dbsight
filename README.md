@@ -597,6 +597,12 @@ Contributions of every size are welcome: new rules, support and fixes for other
 databases, UI improvements, translations, docs. Start with [CONTRIBUTING.md](https://github.com/LdevM/dbsight/blob/main/CONTRIBUTING.md);
 adding a rule takes one function and one test.
 
+### Contributors
+
+Thanks to everyone who has contributed to dbsight:
+
+- [@flaviomartil](https://github.com/flaviomartil): when tables and indexes were last used, on PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16))
+
 ## License
 
 [MIT](https://github.com/LdevM/dbsight/blob/main/LICENSE). The generated HTML embeds [Cytoscape.js](https://js.cytoscape.org/) and
