@@ -42,6 +42,7 @@ Every finding comes with an explanation and, when possible, the SQL to fix it.
 - 🧠 **Inferred relations**: finds `<thing>_id` columns that point at a `<things>` table without a foreign key, and draws them as dashed lines.
 - 📄 **Single self-contained HTML file**: works offline, no server, easy to attach to a ticket or PR.
 - 📚 **Reports that scale**: on a big schema a rule that fires 40 times is one block (the explanation once, the list, one SQL script), with a "start here" list of the first fixes, `--group-by rule|table`, `--explain RULE` and `--min-severity`. See [The terminal report](#the-terminal-report).
+- 🧾 **Context for AI assistants**: `dbsight context` prints compact Markdown to paste into Claude, Cursor or ChatGPT: every table on one line, the findings with stable ids and SQL fixes, and the caveats that keep the assistant from guessing. See [Context for AI assistants](#context-for-ai-assistants).
 - 🤖 **CI-ready**: `dbsight report --fail-on high` fails the build when someone adds a table without a primary key.
 - ⚙️ **Project config**: thresholds, ignored rules (everywhere or per table) and default options in `dbsight.toml` or `pyproject.toml`; reports always list what was ignored. See [Configuration](#configuration-dbsighttoml).
 - 🔀 **Schema diff**: `dbsight diff` shows what a migration added, removed or changed, and which findings it introduced or resolved, as text, a Markdown PR comment or JSON.
@@ -99,10 +100,11 @@ dbsight html --open
 | `dbsight report [URL]` | Prints the findings. `-v` explains each one and shows the SQL fix. `-f markdown\|json` for other formats. `--fail-on SEVERITY` exits with code 1 if there is a finding at that severity or worse. Layout options below. |
 | `dbsight export [URL]` | `-f mermaid` (ER diagram), `dot` (Graphviz), `json` (full report) or `schema` (snapshot to analyze later without a connection). |
 | `dbsight diff OLD [NEW]` | Compares two schemas (snapshot, URL or SQLite file, in any combination; `NEW` defaults to `$DATABASE_URL`): tables, columns, primary keys, foreign keys, indexes and views added, removed or changed, plus the findings the change introduced or resolved. `-f markdown\|json`, `-v`, `--explain`, `--min-severity`, `--no-fold` and `--fail-on SEVERITY` (only *new* findings count). See [Reviewing migrations](#reviewing-migrations-schema-diff). |
+| `dbsight context [URL]` | Compact Markdown for AI assistants: schema, findings with stable ids and SQL, and caveats. `-o FILE`, `--focus GLOB`, `--depth N`, `--full`, `--max-tokens N`. See [Context for AI assistants](#context-for-ai-assistants). |
 | `dbsight init` | Writes a starter `dbsight.toml` with every option commented out (`--force` overwrites). See [Configuration](#configuration-dbsighttoml). |
 | `dbsight demo` | Builds a sample database with planted problems and opens its graph. |
 
-Options shared by `html`, `report` and `export` (`diff` takes all but `--no-stats` too):
+Options shared by `html`, `report`, `export` and `context` (`diff` takes all but `--no-stats` too):
 
 | Option | Description |
 |---|---|
@@ -150,6 +152,9 @@ dbsight export app.db -f dot | dot -Tsvg -o schema.svg
 # Tables only, without views and materialized views
 dbsight html "$DATABASE_URL" --no-views
 
+# Ask an AI assistant about the orders part of a big database
+dbsight context "$DATABASE_URL" --focus 'order*' --depth 1 | pbcopy   # xclip -sel clip on Linux
+
 # What did this migration change? (snapshot before, database after)
 dbsight export "$DATABASE_URL" -f schema -o before.json
 alembic upgrade head   # or your migration tool
@@ -182,6 +187,11 @@ fold = true                       # false = --no-fold
 [diff]
 with-stats = false
 
+[context]                         # dbsight context
+depth = 1                         # relation hops around --focus tables
+full = false                      # true = --full
+max-tokens = 0                    # like --max-tokens; 0 = no limit
+
 [thresholds]
 wide-table-columns = 40           # wide-table: more columns than this
 hub-min-degree = 8                # hub-table: at least this many relationships
@@ -202,8 +212,8 @@ rule = "*"                        # every rule, on these tables only
 tables = ["legacy_*"]
 ```
 
-- **The command line always wins**: `-s`, `--fail-on`, `--explain` and the other `[report]` options
-  replace the file's value; `-x` and `--ignore` add to it. `dbsight demo` never reads a config file.
+- **The command line always wins**: `-s`, `--fail-on`, `--explain` and the other `[report]` and `[context]`
+  options replace the file's value; `-x` and `--ignore` add to it. `dbsight demo` never reads a config file.
 - **Mistakes are errors, not silence**: an unknown key, a rule that doesn't exist or a value of
   the wrong type stops dbsight with the file, the key and a hint
   (`dbsight.toml: [thresholds] wide-table-colums: unknown key (did you mean wide-table-columns?)`).
@@ -263,11 +273,15 @@ Built for big schemas, where one rule can fire dozens of times:
   `-v` that's one line plus the list of tables (`MEDIUM Foreign keys without an index (3)` followed by
   `order_items(product_id), order_items(order_id), …`). With `-v` the explanation comes once, then
   **one SQL script** to copy, each fix ending with what is specific to it
-  (`CREATE INDEX … ("order_id");  -- references orders, ~14,000 rows`); findings without a fix are listed
-  the same way. Markdown does the same. `--no-fold` brings back one entry per finding.
+  (`CREATE INDEX … ("order_id");  -- F-mpqt2: references orders, ~14,000 rows`); findings without a fix are
+  listed the same way. Markdown does the same. `--no-fold` brings back one entry per finding.
 - **Start here**: the first fixes to make, as a suggestion: worst severity first, then findings with a SQL
   fix, then the biggest tables (size on disk, rows, reads). Fixes that drop something (`DROP TABLE`,
   `DROP INDEX`) never appear there, and no more than 2 come from the same rule.
+- **Stable ids**: every finding has an id like `F-mpqt2`, the same on every run while the problem is the same
+  (it's built from the rule, the table and the columns or index, never from statistics). Lines that show one
+  finding carry it, `-v` lists show it for every finding, and JSON has it as `id`. Use it to refer to a finding
+  in a ticket, a PR or a chat with an AI assistant.
 - **Less to read when you want**: `--min-severity medium` hides the rest but still counts it,
   `--explain fk-without-index` explains only that rule, and `--group-by table` gives each table's findings
   together (handy to hand a list to whoever owns them).
@@ -278,6 +292,61 @@ Built for big schemas, where one rule can fire dozens of times:
   MEDIUM Foreign keys without an index (3)  fk-without-index
          order_items(product_id), order_items(order_id), orders(shipping_address_id)
 ```
+
+## Context for AI assistants
+
+When you ask Claude, Cursor or ChatGPT about your database, the full JSON is far too big
+(~160k tokens for 120 tables) and the report has no schema, so the assistant guesses columns
+and keys, or calls a table unused when the statistics are two days old. `dbsight context`
+prints what it needs instead, as compact Markdown:
+
+```bash
+dbsight context "$DATABASE_URL" > db-context.md            # whole database
+dbsight context prod-schema.json --focus orders --depth 2  # orders and everything 2 relations away
+```
+
+- **Caveats first**: how long the usage counters cover (or that it's unknown), whether row counts are
+  estimates, the rules that couldn't run and why (`Not checked: unused-index … statistics cover only 2 days`),
+  the rules that ran and found nothing (so the assistant doesn't suggest them again), what `-x`, `[[ignore]]` or
+  `--focus` left out, and what dbsight can't see (queries, code, row values, triggers, permissions).
+- **One line per table**: columns with their type, `!` for NOT NULL, the primary key, foreign keys (`→users.id`),
+  inferred relations (`~→users.id`), then the other indexes (partial, expression, `INCLUDE` and gin/gist shown as
+  such), rows, size and reads. Views say what they read. The main schema's prefix (`public.`) is left out.
+- **Findings by rule**, each explained once, with its stable id and the SQL fixes as one script (the id and what
+  is specific to each fix as a trailing comment). Info findings come without explanation or SQL.
+- `--focus GLOB` (repeatable) keeps those tables or views, their neighbours `--depth N` relations away in both
+  directions (default 1) and the views that read them; the rest is listed by name, and their findings counted.
+- `--full` adds column defaults and comments, `ON DELETE`, index names and scans, and view SQL.
+- `--max-tokens N` shortens the output to about N tokens (characters ÷ 4): SQL first, then info findings,
+  explanations and comments, column types, and last the columns of the least used tables, one table at a time.
+  Tables are never dropped, and the caveats say what was shortened.
+
+On a production PostgreSQL database with 120 tables and 182 findings, the whole context is about 17k tokens
+(11k for the schema), against ~160k for the JSON report.
+
+```
+- orders (5.2k rows, 548kB): id bigint PK, user_id integer! →users.id, shipping_address_id integer →addresses.id, status varchar(20)!, total numeric(12,2)!, created_at timestamp!
+  idx: (user_id); (user_id, status)
+- payments (5k rows, 424kB): id integer PK, order_id varchar(20)! →orders.id, method varchar(30)!, amount numeric(12,2)!, paid_at timestamp
+  idx: (order_id)
+```
+
+An example prompt:
+
+```text
+Below is the schema of our PostgreSQL database and dbsight's findings, generated by `dbsight context`.
+Read the Caveats first and don't assume anything they say is unknown. Refer to findings by their id.
+
+1. Which tables hold a customer's payment history, and how do they join?
+2. Write a query for the 10 customers with the most orders last month that uses existing indexes.
+3. Which three findings would you fix first, and why?
+
+<paste db-context.md here>
+```
+
+The output never contains the connection URL, host, user or password, nor any row value: only names,
+types, keys, indexes, statistics and findings, like the HTML. It's still your schema, so share it the way your
+company allows (some assistants keep conversations for training unless you opt out).
 
 ## What dbsight checks
 
@@ -402,8 +471,8 @@ How the comparison works:
   `sqlite_master`). To find what a SQLite view reads, dbsight compiles it in a separate in-memory
   database with the same tables and no rows; the view is never run against your data.
 - It never writes to your database. Still, the best practice is a **read-only user**.
-- The HTML file contains your **schema** (names, types, comments) but no data.
-  Treat it like any internal document.
+- The HTML file and `dbsight context` contain your **schema** (names, types, comments, statistics) but no
+  data, and never the connection URL or credentials. Treat them like any internal document.
 - Everything runs locally. Nothing is sent anywhere, and the HTML has no external requests.
 
 ## Limitations
@@ -427,9 +496,9 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 - [x] **Reports that scale to big schemas**: `report --group-by rule|table`, repeated findings folded into
   one block (one explanation, then the list of fixes), a "start here" list of fixes, `--explain RULE` and
   `--min-severity`
-- [ ] **Context for AI assistants** (`dbsight context`): a compact Markdown summary to paste into Claude,
+- [x] **Context for AI assistants** (`dbsight context`): a compact Markdown summary to paste into Claude,
   Cursor, ChatGPT and the like: one line per table (columns, keys, rows, size), deduplicated findings with
-  stable ids (`F12`) and their SQL fixes, plus the caveats that prevent wrong conclusions (statistics age,
+  stable ids (`F-mpqt2`) and their SQL fixes, plus the caveats that prevent wrong conclusions (statistics age,
   notes, what dbsight already ruled out). `--focus TABLE --depth N` sends only part of a big database
 - [ ] Docker image
 - [ ] **Supabase**: connect with the project's connection string (direct or pooler), handle its built-in

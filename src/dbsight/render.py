@@ -218,7 +218,7 @@ def to_markdown(report: Report, opts: ReportOptions | None = None) -> str:
     top = top_actions(report, shown, opts.top)
     if top:
         out += ["## 👉 Start here", "", f"_{_TOP_NOTE[0].upper()}{_TOP_NOTE[1:]}._", ""]
-        out += [f"{n}. {_ICON[f.severity]} {f.title} · `{f.rule}`" for n, f in enumerate(top, 1)]
+        out += [f"{n}. {_ICON[f.severity]} {f.title} · `{f.rule}`{_md_id(f)}" for n, f in enumerate(top, 1)]
         out.append("")
     said: set[str] = set()
     for g in group(shown, opts):
@@ -235,7 +235,7 @@ def to_markdown(report: Report, opts: ReportOptions | None = None) -> str:
             out += [f"## `{g.key}` ({len(g.findings)})" if g.key != SCHEMA_GROUP
                     else f"## {g.key[1:-1].capitalize()} ({len(g.findings)})", ""]
             for f in g.findings:
-                out.append(f"- {_ICON[f.severity]} {f.title} · `{f.rule}`" + (f": {f.facts}" if f.facts else ""))
+                out.append(f"- {_ICON[f.severity]} {f.title} · `{f.rule}`{_md_id(f)}" + (f": {f.facts}" if f.facts else ""))
             out.append("")
             script = sql_script(g.findings)
             if script:
@@ -256,9 +256,13 @@ def to_markdown(report: Report, opts: ReportOptions | None = None) -> str:
 _TOP_NOTE = "suggested: worst first, then the biggest tables; fixes that drop something are left out"
 
 
+def _md_id(f: Finding) -> str:
+    return f" · {f.id}" if f.id else ""
+
+
 def _md_items(fs: list[Finding], icon: bool) -> list[str]:
-    return [f"- {_ICON[f.severity] + ' ' if icon else ''}`{f.label}`" + (f": {f.facts}" if f.facts else "")
-            for f in fs]
+    return [f"- {_ICON[f.severity] + ' ' if icon else ''}`{f.label}`" + (f" ({f.id})" if f.id else "")
+            + (f": {f.facts}" if f.facts else "") for f in fs]
 
 
 def _md_block(b: Block, level: str, icon: bool, heading: bool = True, said: set[str] | None = None) -> list[str]:
@@ -268,7 +272,7 @@ def _md_block(b: Block, level: str, icon: bool, heading: bool = True, said: set[
     if not b.folded:
         f = b.findings[0]
         text = f.facts if f.rule in said and f.facts else f.detail
-        out = [f"{level} {_ICON[f.severity] + ' ' if icon else ''}{f.title}", "", f"`{f.rule}` · {text}", ""]
+        out = [f"{level} {_ICON[f.severity] + ' ' if icon else ''}{f.title}", "", f"`{f.rule}`{_md_id(f)} · {text}", ""]
         if f.suggestion:
             out += ["```sql", f.suggestion, "```", ""]
         return out
@@ -318,7 +322,7 @@ def _md_ignored(ignored: list[IgnoredFinding], config: str | None, title: str = 
         return []
     out = [f"<details><summary>🙈 {title} ({len(ignored)}): {_ignored_counts(ignored)}, "
            f"by {_html_escape(_ignored_by(ignored, config))}</summary>", ""]
-    out += [f"- {_ICON[i.finding.severity]} {i.finding.title} · `{i.finding.rule}` · "
+    out += [f"- {_ICON[i.finding.severity]} {i.finding.title} · `{i.finding.rule}`{_md_id(i.finding)} · "
             f"{_ignored_note(i, config)}" for i in ignored]
     return out + ["", "</details>", ""]
 
@@ -333,7 +337,7 @@ def _text_ignored(ignored: list[IgnoredFinding], config: str | None, st, verbose
     if verbose:
         for i in ignored:
             title = re.sub(r"`([^`]+)`", lambda m: st(m.group(1), "1"), i.finding.title)
-            lines.append(f"{indent}  {st('-', '35')} {title}  {st(i.finding.rule, '2')}  "
+            lines.append(f"{indent}  {st('-', '35')} {title}  {st(i.finding.rule, '2')}{_text_id(i.finding, st)}  "
                          + st(_ignored_note(i, config), "2"))
     return lines + [""]
 
@@ -391,7 +395,7 @@ def to_text(report: Report, color: bool = False, verbose: bool = False,
     if top:
         lines.append("  " + st("Start here", "1") + st(f" ({_TOP_NOTE})", "2"))
         for n, f in enumerate(top, 1):
-            lines.append(f"  {n:>2}. {_tag(f, st)} {_tick(f.title, st)}  {st(f.rule, '2')}")
+            lines.append(f"  {n:>2}. {_tag(f, st)} {_tick(f.title, st)}  {st(f.rule, '2')}{_text_id(f, st)}")
         lines.append("")
     if not shown:
         lines += [f"  No findings at or above {opts.min_severity}.", ""]
@@ -418,8 +422,13 @@ def _pack(labels: list[str], indent: str) -> list[str]:
                          break_long_words=False, break_on_hyphens=False)
 
 
+def _text_id(f: Finding, st) -> str:
+    return "  " + st(f.id, "2") if f.id else ""
+
+
 def _text_item(f: Finding, st) -> str:
-    return st(f.label, "1") + (st(": " + f.facts.replace("`", ""), "2") if f.facts else "")
+    return (st(f.label, "1") + (st(f" ({f.id})", "2") if f.id else "")
+            + (st(": " + f.facts.replace("`", ""), "2") if f.facts else ""))
 
 
 def _text_sql(sql: str | None, st, indent: str) -> list[str]:
@@ -432,7 +441,7 @@ def _text_block(b: Block, opts: ReportOptions, st, pad: str, said: set[str]) -> 
     sub = pad + " " * 7
     if not b.folded:
         f = b.findings[0]
-        lines = [f"{pad}{_tag(f, st)} {_tick(f.title, st)}  {st(f.rule, '2')}"]
+        lines = [f"{pad}{_tag(f, st)} {_tick(f.title, st)}  {st(f.rule, '2')}{_text_id(f, st)}"]
         if explain:
             text = f.facts if f.rule in said and f.facts else f.detail
             lines.append(sub + st(_tick(text, st), "2"))
@@ -483,7 +492,7 @@ def _text_groups(findings: list[Finding], opts: ReportOptions, st, pad: str) -> 
     for g in groups:
         lines.append(pad + st(g.key, "1") + f" ({len(g.findings)})")
         for f in g.findings:
-            lines.append(f"{pad}  {_tag(f, st)} {_tick(f.title, st)}  {st(f.rule, '2')}")
+            lines.append(f"{pad}  {_tag(f, st)} {_tick(f.title, st)}  {st(f.rule, '2')}{_text_id(f, st)}")
             if opts.explains(f.rule):
                 sub = pad + " " * 9
                 lines += [sub + st(f.facts.replace("`", ""), "2")] if f.facts else []
@@ -643,9 +652,9 @@ def to_diff_markdown(d: SchemaDiff, opts: ReportOptions | None = None) -> str:
                 if b.folded:
                     doc = RULE_DOCS.get(b.rule)
                     out.append(f"- ✅ {doc.summary if doc else b.rule} ({len(b.findings)}) · `{b.rule}`: "
-                               + ", ".join(f"`{x.label}`" for x in b.findings))
+                               + ", ".join(f"`{x.label}`" + (f" ({x.id})" if x.id else "") for x in b.findings))
                 else:
-                    out.append(f"- ✅ {f.title} · `{f.rule}`")
+                    out.append(f"- ✅ {f.title} · `{f.rule}`{_md_id(f)}")
         out.append("")
     out += _md_ignored(d.ignored_findings, d.config, "Ignored new findings")
     return "\n".join(out).rstrip("\n") + "\n"
@@ -656,7 +665,7 @@ def _md_details(b: Block) -> list[str]:
     f = b.findings[0]
     if not b.folded:
         out = [f"<details><summary>{_ICON[f.severity]} {_md_inline(f.title)} · <code>{f.rule}</code>"
-               "</summary>", "", f.detail, ""]
+               f"{_md_id(f)}</summary>", "", f.detail, ""]
         if f.suggestion:
             out += ["```sql", f.suggestion, "```", ""]
         return out + ["</details>", ""]

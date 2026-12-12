@@ -43,6 +43,10 @@ class Config:
     explain: list[str] | None = None
     min_severity: str | None = None
     fold: bool | None = None
+    # [context]: defaults of dbsight context
+    context_depth: int | None = None
+    context_full: bool | None = None
+    context_max_tokens: int | None = None
     thresholds: Thresholds = field(default_factory=Thresholds)
     ignore: list[Ignore] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -97,9 +101,10 @@ def resolve_config(path: str | None = None, disabled: bool = False) -> Config:
 # Reading and validating
 # --------------------------------------------------------------------------- #
 
-_TOP = {"schemas", "exclude", "views", "stats", "fail-on", "report", "diff", "thresholds", "ignore"}
+_TOP = {"schemas", "exclude", "views", "stats", "fail-on", "report", "diff", "context", "thresholds", "ignore"}
 _REPORT = {"group-by", "top", "explain", "min-severity", "fold"}
 _DIFF = {"with-stats"}
+_CONTEXT = {"depth", "full", "max-tokens"}
 _IGNORE = {"rule", "tables", "reason"}
 _THRESHOLDS = {f.name.replace("_", "-"): f.name for f in fields(Thresholds)}
 _THRESHOLD_MIN = {"min-stats-days": 0}
@@ -198,6 +203,22 @@ def _parse(data: dict, path: Path, prefix: str) -> Config:
     if "with-stats" in diff:
         cfg.diff_with_stats = typed(diff["with-stats"], "bool", f"[{prefix}diff] with-stats")
 
+    context = data.get("context", {})
+    if not isinstance(context, dict):
+        raise fail(f"{prefix}context", "expected a [context] table")
+    where = f"[{prefix}context] "
+    unknown(context, _CONTEXT, where)
+    if "depth" in context:
+        cfg.context_depth = typed(context["depth"], "int", where + "depth")
+        if cfg.context_depth < 0:
+            raise fail(where + "depth", f"must be 0 or more, got {cfg.context_depth}")
+    if "full" in context:
+        cfg.context_full = typed(context["full"], "bool", where + "full")
+    if "max-tokens" in context:
+        cfg.context_max_tokens = typed(context["max-tokens"], "int", where + "max-tokens")
+        if cfg.context_max_tokens < 0:
+            raise fail(where + "max-tokens", f"must be 0 (no limit) or more, got {cfg.context_max_tokens}")
+
     thresholds = data.get("thresholds", {})
     if not isinstance(thresholds, dict):
         raise fail(f"{prefix}thresholds", "expected a [thresholds] table")
@@ -280,6 +301,12 @@ INIT_TEMPLATE = """\
 [diff]
 # Also compare findings that follow traffic (unused-index, unread-table, ...).
 # with-stats = false
+
+[context]
+# dbsight context: Markdown for AI assistants.
+# depth = 1                    # relationship hops around --focus tables
+# full = false                 # defaults, column comments, ON DELETE, index names, view SQL
+# max-tokens = 0               # shorten to about this many tokens (0 = no limit)
 
 [thresholds]
 # wide-table-columns = {wide_table_columns}           # wide-table: more columns than this

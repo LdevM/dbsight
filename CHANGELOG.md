@@ -34,8 +34,25 @@ All notable changes to this project are documented here. The format follows
   the tooltip; ◎ highlights every table of a group.
 - Findings have a short `subject` (e.g. `orders(user_id)`) and `facts` (what only this finding says, e.g.
   `~9,000 rows`), and each rule a generic text (`RULE_DOCS`). JSON reports and diffs add a `rules` map with
-   the text of the rules that fired; otherwise JSON is unchanged and ignores the layout options.
-
+  the text of the rules that fired; otherwise JSON is unchanged and ignores the layout options.
+- `dbsight context [URL]`: compact Markdown about the database for AI assistants (Claude, Cursor, ChatGPT…),
+  to stdout or `-o FILE`, from a live database or a snapshot, honoring the config, `-s`, `-x` and `--ignore`.
+  Caveats first (statistics age or unknown, estimated row counts, rules not checked and why, rules checked with
+  nothing found, introspection notes, what was excluded, ignored or left out, what dbsight can't see), then one
+  line per table (columns, types, NOT NULL, keys, foreign and inferred relations, indexes, rows, size, reads),
+  views with what they read, and the findings by rule with their ids and SQL fixes as one annotated script.
+  `--focus GLOB` + `--depth N` send only part of the database (neighbours in both directions, views reading
+  them, the rest named and its findings counted); `--full` adds defaults, column comments, `ON DELETE`, index
+  names and scans, and view SQL; `--max-tokens N` drops detail step by step (SQL, info findings, explanations,
+  types, then columns of the least used tables) and never drops a table. Never includes the connection URL,
+  credentials or row values. On a 120-table production database: ~17k tokens, against ~160k for the JSON.
+- `[context]` section in `dbsight.toml` (`depth`, `full`, `max-tokens`), validated like the rest of the file.
+- Stable finding ids (`F-mpqt2`): a hash of the rule, the table and the subject, so they stay the same between
+  runs, snapshots and live reads, and when statistics or unrelated tables change. Shown in `report` and `diff`
+  (text and Markdown) wherever a finding has its own line, at the end of each fix in `-v` scripts, and as `id` in
+  JSON findings and ignored findings.
+- JSON reports have `not_checked`: the rules that couldn't run on this schema and why (no usage statistics,
+  statistics younger than `min-stats-days`, views not read, no row counts).
 
 ## [0.2.0] - 2026-12-11
 

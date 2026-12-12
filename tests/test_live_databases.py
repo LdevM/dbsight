@@ -14,6 +14,7 @@ variables at a database you care about.
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -341,3 +342,36 @@ def test_live_report_layout(dialect, tmp_path, capsys):
     out = capsys.readouterr().out
     lower = [f for f in findings if f["severity"] != "high"]
     assert ("Hidden:" in out) == bool(lower)
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_context(dialect, tmp_path, capsys):
+    """dbsight context on a real database: every table and finding, ids equal to the
+    JSON report's and to a snapshot's, never the URL."""
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    _load_fixture(url)
+    import json
+
+    from dbsight.cli import main
+
+    main(["report", url, "--no-config", "-f", "json"])
+    data = json.loads(capsys.readouterr().out)
+    main(["context", url, "--no-config"])
+    out = capsys.readouterr().out
+    assert url.split("://", 1)[1].split("@")[0] not in out  # no user:password
+    for t in data["schema"]["tables"]:
+        assert f"- {t['name']}" in out, t["name"]
+    for f in data["findings"]:
+        assert f["id"] in out, f
+    assert "## Caveats" in out
+    snap = tmp_path / "schema.json"
+    main(["export", url, "--no-config", "-f", "schema", "-o", str(snap)])
+    capsys.readouterr()
+    main(["context", str(snap), "--no-config"])
+    from_snapshot = capsys.readouterr().out
+    assert sorted(re.findall(r"F-\w+", from_snapshot)) == sorted(re.findall(r"F-\w+", out))
+    main(["context", url, "--no-config", "--focus", "orders", "--depth", "1"])
+    focused = capsys.readouterr().out
+    assert "- users" in focused and "- order_items" in focused and "- audit_log" not in focused

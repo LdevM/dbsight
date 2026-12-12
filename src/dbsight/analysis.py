@@ -13,6 +13,7 @@ listing it in ``RULES``. See CONTRIBUTING.md.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -80,6 +81,9 @@ class Finding:
     subject: str | None = None
     # What only this finding says, next to the rule's generic text (RULE_DOCS), e.g. "~9,000 rows".
     facts: str | None = None
+    # Stable id ("F-7k2mq"), the same on every run while the finding is about the same
+    # thing: a hash of the rule, the table and the subject (see ``assign_ids``).
+    id: str | None = None
 
     @property
     def label(self) -> str:
@@ -107,6 +111,9 @@ class Report:
     degree: dict[str, int]  # declared relations per table (in + out, self refs excluded)
     ignored: list[IgnoredFinding] = field(default_factory=list)
     config: str | None = None  # config file the run used, for the record
+    # Rules that couldn't run on this schema and why (e.g. no usage statistics), so
+    # "nothing found" isn't mistaken for "checked and fine".
+    not_checked: dict[str, str] = field(default_factory=dict)
 
     @property
     def orphans(self) -> list[str]:
@@ -150,6 +157,7 @@ class Report:
             "components": self.components,
             "degree": self.degree,
             "ignored": [i.to_dict() for i in self.ignored],
+            "not_checked": self.not_checked,
             "config": self.config,
         }
 
@@ -961,6 +969,74 @@ def rule_docs(findings: Iterable[Finding]) -> dict[str, dict]:
     return {r: asdict(RULE_DOCS[r]) for r in sorted({f.rule for f in findings}) if r in RULE_DOCS}
 
 
+_ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"  # Crockford base32: no i, l, o, u
+ID_LENGTH = 5
+
+
+def _finding_key(f: Finding) -> str:
+    """What a finding is about. Built only from structure (rule, table, columns, index
+    names), never from statistics or severity, so the id survives traffic changes."""
+    return f"{f.rule}|{f.table or ''}|{f.subject or ''}"
+
+
+def _hash_id(key: str, length: int) -> str:
+    n = int.from_bytes(hashlib.sha1(key.encode("utf-8")).digest()[:8], "big")
+    chars = []
+    for _ in range(length):
+        chars.append(_ID_ALPHABET[n & 31])
+        n >>= 5
+    return "F-" + "".join(chars)
+
+
+def assign_ids(findings: Iterable[Finding]) -> None:
+    """Give each finding its stable id. Two findings with the same key (e.g. the same
+    foreign key declared twice) are told apart by their order; on the rare clash of two
+    different keys, both ids get longer until they differ."""
+    findings = list(findings)
+    keys: list[str] = []
+    seen: dict[str, int] = {}
+    for f in findings:
+        k = _finding_key(f)
+        seen[k] = seen.get(k, 0) + 1
+        keys.append(k if seen[k] == 1 else f"{k}#{seen[k]}")
+    length = {k: ID_LENGTH for k in keys}
+    while True:
+        by_id: dict[str, list[str]] = {}
+        for k in keys:
+            by_id.setdefault(_hash_id(k, length[k]), []).append(k)
+        clashes = [ks for ks in by_id.values() if len(ks) > 1]
+        if not clashes:
+            break
+        for ks in clashes:
+            for k in ks:
+                length[k] += 1
+    for f, k in zip(findings, keys, strict=True):
+        f.id = _hash_id(k, length[k])
+
+
+USAGE_RULES = ("unused-index", "unread-table", "unread-materialized-view")
+
+
+def not_checked(schema: Schema, thresholds: Thresholds | None = None) -> dict[str, str]:
+    """Rules that had nothing to work with on this schema, and why."""
+    th = thresholds or Thresholds()
+    out: dict[str, str] = {}
+    objs = [*schema.tables, *(v for v in schema.views if v.materialized)]
+    has_usage = any(o.reads is not None for o in objs)
+    if not has_usage:
+        why = "no usage statistics (dbsight reads them on PostgreSQL only, and not with --no-stats)"
+        out.update(dict.fromkeys(USAGE_RULES, why))
+    elif schema.stats_days is not None and schema.stats_days < th.min_stats_days:
+        why = (f"usage statistics cover only {schema.stats_days:g} days "
+               f"(need {th.min_stats_days}, see min-stats-days)")
+        out.update(dict.fromkeys(USAGE_RULES, why))
+    if not schema.views_included:
+        out.setdefault("unread-materialized-view", "views were not read (--no-views or an old snapshot)")
+    if all(t.row_count is None for t in schema.tables):
+        out["empty-table"] = "no row counts (tables never analyzed, or read with --no-stats)"
+    return out
+
+
 def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[str | Ignore] = (),
             thresholds: Thresholds | None = None) -> Report:
     """Build the relationship graph and run every rule.
@@ -995,6 +1071,7 @@ def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[st
         return (order[f.severity], f.rule, f.table or "")
     findings.sort(key=key)
     ignored.sort(key=lambda i: key(i.finding))
+    assign_ids(findings + [i.finding for i in ignored])
     return Report(
         schema=schema,
         edges=edges,
@@ -1002,4 +1079,5 @@ def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[st
         components=connected_components(ctx.tables, ctx.declared),
         degree=ctx.degree,
         ignored=ignored,
+        not_checked=not_checked(schema, thresholds),
     )

@@ -43,6 +43,7 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 - 🧠 **Relações inferidas**: encontra colunas `<coisa>_id` que apontam para uma tabela `<coisas>` sem FK, e desenha como linha tracejada.
 - 📄 **Um único arquivo HTML autocontido**: funciona offline, sem servidor, fácil de anexar num ticket ou PR.
 - 📚 **Relatórios que escalam**: num schema grande, uma regra que dispara 40 vezes vira um bloco só (a explicação uma vez, a lista, um script SQL), com uma lista "comece por aqui" das primeiras correções, `--group-by rule|table`, `--explain REGRA` e `--min-severity`. Veja [O relatório no terminal](#o-relatório-no-terminal).
+- 🧾 **Contexto para assistentes de IA**: `dbsight context` gera um Markdown compacto para colar no Claude, Cursor ou ChatGPT: cada tabela numa linha, os achados com ids estáveis e SQL de correção, e os avisos que impedem o assistente de chutar. Veja [Contexto para assistentes de IA](#contexto-para-assistentes-de-ia).
 - 🤖 **Pronto para CI**: `dbsight report --fail-on high` quebra o build quando alguém cria uma tabela sem chave primária.
 - ⚙️ **Configuração do projeto**: limites, regras ignoradas (no geral ou por tabela) e opções padrão em `dbsight.toml` ou `pyproject.toml`; os relatórios sempre listam o que foi ignorado. Veja [Configuração](#configuração-dbsighttoml).
 - 🔀 **Diff de schema**: `dbsight diff` mostra o que uma migration adicionou, removeu ou alterou, e quais achados ela trouxe ou resolveu, em texto, comentário de PR em Markdown ou JSON.
@@ -100,10 +101,11 @@ dbsight html --open
 | `dbsight report [URL]` | Mostra os achados. `-v` explica cada um e mostra o SQL da correção. `-f markdown\|json` para outros formatos. `--fail-on SEVERIDADE` sai com código 1 se houver achado dessa severidade ou pior. Opções de layout abaixo. |
 | `dbsight export [URL]` | `-f mermaid` (diagrama ER), `dot` (Graphviz), `json` (relatório completo) ou `schema` (snapshot para analisar depois, sem conexão). |
 | `dbsight diff ANTES [DEPOIS]` | Compara dois schemas (snapshot, URL ou arquivo SQLite, em qualquer combinação; `DEPOIS` usa `$DATABASE_URL` por padrão): tabelas, colunas, chaves primárias, foreign keys, índices e views adicionados, removidos ou alterados, mais os achados que a mudança trouxe ou resolveu. `-f markdown\|json`, `-v`, `--explain`, `--min-severity`, `--no-fold` e `--fail-on SEVERIDADE` (só achados *novos* contam). Veja [Revisando migrations](#revisando-migrations-diff-de-schema). |
+| `dbsight context [URL]` | Markdown compacto para assistentes de IA: schema, achados com ids estáveis e SQL, e avisos. `-o ARQUIVO`, `--focus GLOB`, `--depth N`, `--full`, `--max-tokens N`. Veja [Contexto para assistentes de IA](#contexto-para-assistentes-de-ia). |
 | `dbsight init` | Cria um `dbsight.toml` inicial com todas as opções comentadas (`--force` sobrescreve). Veja [Configuração](#configuração-dbsighttoml). |
 | `dbsight demo` | Cria um banco de exemplo com problemas plantados e abre o grafo dele. |
 
-Opções comuns a `html`, `report` e `export` (`diff` também aceita todas, menos `--no-stats`):
+Opções comuns a `html`, `report`, `export` e `context` (`diff` também aceita todas, menos `--no-stats`):
 
 | Opção | Descrição |
 |---|---|
@@ -151,6 +153,9 @@ dbsight export app.db -f dot | dot -Tsvg -o schema.svg
 # Só as tabelas, sem views e materialized views
 dbsight html "$DATABASE_URL" --no-views
 
+# Perguntar a um assistente de IA sobre a parte de pedidos de um banco grande
+dbsight context "$DATABASE_URL" --focus 'order*' --depth 1 | pbcopy   # xclip -sel clip no Linux
+
 # O que esta migration mudou? (snapshot antes, banco depois)
 dbsight export "$DATABASE_URL" -f schema -o antes.json
 alembic upgrade head   # ou a sua ferramenta de migrations
@@ -183,6 +188,11 @@ fold = true                       # false = --no-fold
 [diff]
 with-stats = false
 
+[context]                         # dbsight context
+depth = 1                         # saltos de relação em volta das tabelas do --focus
+full = false                      # true = --full
+max-tokens = 0                    # como --max-tokens; 0 = sem limite
+
 [thresholds]
 wide-table-columns = 40           # wide-table: mais colunas que isso
 hub-min-degree = 8                # hub-table: pelo menos essa quantidade de relações
@@ -203,8 +213,8 @@ rule = "*"                        # todas as regras, só nessas tabelas
 tables = ["legacy_*"]
 ```
 
-- **A linha de comando sempre ganha**: `-s`, `--fail-on`, `--explain` e as outras opções de `[report]`
-  substituem o valor do arquivo; `-x` e `--ignore` somam a ele. `dbsight demo` nunca lê arquivo de configuração.
+- **A linha de comando sempre ganha**: `-s`, `--fail-on`, `--explain` e as outras opções de `[report]` e
+  `[context]` substituem o valor do arquivo; `-x` e `--ignore` somam a ele. `dbsight demo` nunca lê arquivo de configuração.
 - **Erro é erro, não silêncio**: chave desconhecida, regra que não existe ou valor do tipo errado
   param o dbsight com o arquivo, a chave e uma dica
   (`dbsight.toml: [thresholds] wide-table-colums: unknown key (did you mean wide-table-columns?)`).
@@ -266,12 +276,16 @@ Feito para schemas grandes, onde uma regra pode disparar dezenas de vezes:
   Sem `-v` é uma linha mais a lista de tabelas (`MEDIUM Foreign keys without an index (3)` seguido de
   `order_items(product_id), order_items(order_id), …`). Com `-v` a explicação vem uma vez, depois **um único
   script SQL** para copiar, cada correção terminando com o que é só dela
-  (`CREATE INDEX … ("order_id");  -- references orders, ~14,000 rows`); achados sem correção viram uma lista
+  (`CREATE INDEX … ("order_id");  -- F-mpqt2: references orders, ~14,000 rows`); achados sem correção viram uma lista
   do mesmo jeito. O Markdown faz o mesmo.
   `--no-fold` volta a uma entrada por achado.
 - **Comece por aqui**: as primeiras correções a fazer, como sugestão: severidade mais alta primeiro, depois
   os achados com SQL de correção, depois as maiores tabelas (tamanho em disco, linhas, leituras). Correções
   que apagam algo (`DROP TABLE`, `DROP INDEX`) nunca entram ali, e no máximo 2 vêm da mesma regra.
+- **Ids estáveis**: cada achado tem um id como `F-mpqt2`, o mesmo em toda execução enquanto o problema for o
+  mesmo (ele vem da regra, da tabela e das colunas ou do índice, nunca das estatísticas). As linhas que mostram um
+  achado trazem o id, as listas do `-v` mostram o de cada achado e o JSON tem o campo `id`. Use para citar um
+  achado num ticket, num PR ou numa conversa com um assistente de IA.
 - **Menos para ler quando você quiser**: `--min-severity medium` esconde o resto mas continua contando,
   `--explain fk-without-index` explica só essa regra, e `--group-by table` junta os achados de cada tabela
   (útil para entregar a lista a quem cuida delas).
@@ -282,6 +296,64 @@ Feito para schemas grandes, onde uma regra pode disparar dezenas de vezes:
   MEDIUM Foreign keys without an index (3)  fk-without-index
          order_items(product_id), order_items(order_id), orders(shipping_address_id)
 ```
+
+## Contexto para assistentes de IA
+
+Quando você pergunta ao Claude, Cursor ou ChatGPT sobre o seu banco, o JSON completo é grande demais
+(~160 mil tokens para 120 tabelas) e o relatório não tem o schema, então o assistente chuta colunas e
+chaves, ou diz que uma tabela não é usada quando as estatísticas têm dois dias. O `dbsight context`
+gera o que ele precisa, em Markdown compacto:
+
+```bash
+dbsight context "$DATABASE_URL" > db-context.md            # o banco inteiro
+dbsight context prod-schema.json --focus orders --depth 2  # orders e tudo a até 2 relações de distância
+```
+
+- **Avisos primeiro**: quanto tempo os contadores de uso cobrem (ou que isso é desconhecido), se a contagem de
+  linhas é estimada, as regras que não puderam rodar e por quê (`Not checked: unused-index … statistics cover only 2 days`),
+  as regras que rodaram e não acharam nada (para o assistente não sugerir de novo), o que `-x`, `[[ignore]]` ou
+  `--focus` deixaram de fora, e o que o dbsight não enxerga (queries, código, valores das linhas, triggers, permissões).
+- **Uma linha por tabela**: colunas com o tipo, `!` para NOT NULL, a chave primária, foreign keys (`→users.id`),
+  relações inferidas (`~→users.id`), depois os outros índices (parciais, de expressão, com `INCLUDE` e gin/gist
+  aparecem como tal), linhas, tamanho e leituras. As views dizem o que leem. O prefixo do schema principal
+  (`public.`) fica de fora.
+- **Achados por regra**, cada regra explicada uma vez, com o id estável e as correções num único script SQL (o id
+  e o que é específico de cada correção num comentário no fim da linha). Achados info vêm sem explicação nem SQL.
+- `--focus GLOB` (pode repetir) mantém essas tabelas ou views, as vizinhas a até `--depth N` relações, nas duas
+  direções (padrão 1), e as views que as leem; o resto aparece só pelo nome, e os achados dele são contados.
+- `--full` acrescenta defaults e comentários das colunas, `ON DELETE`, nomes e scans dos índices e o SQL das views.
+- `--max-tokens N` encurta a saída para uns N tokens (caracteres ÷ 4): primeiro o SQL, depois os achados info,
+  as explicações e os comentários, os tipos das colunas e, por último, as colunas das tabelas menos usadas, uma
+  tabela por vez. Tabelas nunca somem, e os avisos dizem o que foi encurtado.
+
+Num PostgreSQL de produção com 120 tabelas e 182 achados, o contexto inteiro tem uns 17 mil tokens
+(11 mil para o schema), contra ~160 mil do relatório JSON.
+
+```
+- orders (5.2k rows, 548kB): id bigint PK, user_id integer! →users.id, shipping_address_id integer →addresses.id, status varchar(20)!, total numeric(12,2)!, created_at timestamp!
+  idx: (user_id); (user_id, status)
+- payments (5k rows, 424kB): id integer PK, order_id varchar(20)! →orders.id, method varchar(30)!, amount numeric(12,2)!, paid_at timestamp
+  idx: (order_id)
+```
+
+Um exemplo de prompt:
+
+```text
+Abaixo está o schema do nosso PostgreSQL e os achados do dbsight, gerados pelo `dbsight context`.
+Leia os Caveats primeiro e não suponha nada que eles digam ser desconhecido. Cite os achados pelo id.
+
+1. Quais tabelas guardam o histórico de pagamentos de um cliente, e como elas se ligam?
+2. Escreva uma query dos 10 clientes com mais pedidos no mês passado que use os índices existentes.
+3. Quais três achados você corrigiria primeiro, e por quê?
+
+<cole o db-context.md aqui>
+```
+
+A saída nunca contém a URL de conexão, o host, o usuário ou a senha, nem valor de nenhuma linha: só nomes,
+tipos, chaves, índices, estatísticas e achados, como o HTML. Ainda assim é o seu schema, então compartilhe do
+jeito que a sua empresa permite (alguns assistentes guardam as conversas para treino, a menos que você desative).
+
+O texto gerado é em inglês, porque é lido pelo assistente, não por pessoas.
 
 ## O que o dbsight verifica
 
@@ -408,8 +480,8 @@ Como a comparação funciona:
   `sqlite_master`). Para descobrir o que uma view do SQLite lê, o dbsight a compila num banco separado em
   memória, com as mesmas tabelas e nenhuma linha; a view nunca é executada sobre os seus dados.
 - Ele nunca escreve no banco. Mesmo assim, a boa prática é usar um **usuário somente leitura**.
-- O HTML contém o seu **schema** (nomes, tipos, comentários), mas nenhum dado.
-  Trate como qualquer documento interno.
+- O HTML e o `dbsight context` contêm o seu **schema** (nomes, tipos, comentários, estatísticas), mas nenhum
+  dado, e nunca a URL de conexão nem credenciais. Trate como qualquer documento interno.
 - Tudo roda localmente. Nada é enviado para lugar nenhum, e o HTML não faz requisições externas.
 
 ## Limitações
@@ -434,9 +506,9 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
 - [x] **Relatórios que escalam para schemas grandes**: `report --group-by rule|table`, achados repetidos
   agrupados num bloco só (uma explicação e depois a lista de correções), uma lista "comece por aqui" de
   correções, `--explain REGRA` e `--min-severity`
-- [ ] **Contexto para assistentes de IA** (`dbsight context`): um resumo compacto em Markdown para colar no
+- [x] **Contexto para assistentes de IA** (`dbsight context`): um resumo compacto em Markdown para colar no
   Claude, Cursor, ChatGPT e afins: uma linha por tabela (colunas, chaves, linhas, tamanho), achados sem
-  repetição com ids estáveis (`F12`) e o SQL de correção, mais os avisos que evitam conclusões erradas (idade
+  repetição com ids estáveis (`F-mpqt2`) e o SQL de correção, mais os avisos que evitam conclusões erradas (idade
   das estatísticas, notas, o que o dbsight já descartou). `--focus TABELA --depth N` manda só parte de um banco grande
 - [ ] Imagem Docker
 - [ ] **Supabase**: conectar com a connection string do projeto (direta ou pooler), tratar os schemas
