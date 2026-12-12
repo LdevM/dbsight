@@ -565,6 +565,12 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 - [ ] **Supabase Edge Functions**: inventory and invocation/error stats through the Supabase Management API
 - [ ] **Security checks**: tables exposed without Row Level Security, `SECURITY DEFINER` functions without a
   fixed `search_path`, broad grants to `PUBLIC`/`anon`, columns that look like plaintext secrets
+- [ ] **Table health**: dead rows and bloat (tables, indexes, TOAST), tables never vacuumed or analyzed,
+  updates that can't be HOT because an indexed column changes, sequential-scan-heavy tables
+- [ ] **Query workload** (`pg_stat_statements`): slowest queries and time spent per table, linked to the
+  graph, and index suggestions for filters and sorts that aren't foreign keys
+- [ ] **Supabase RLS and Realtime performance**: policies that call `auth.uid()` or a function once per row,
+  policy functions that scan other tables, tables published to Realtime with `REPLICA IDENTITY FULL`
 - [ ] **MCP server**: let AI agents query the schema, findings and view dependencies directly
 
 ## AI usage

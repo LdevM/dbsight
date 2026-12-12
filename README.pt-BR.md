@@ -576,6 +576,13 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
 - [ ] **Supabase Edge Functions**: inventário e estatísticas de invocações/erros pela Management API do Supabase
 - [ ] **Análises de segurança**: tabelas expostas sem Row Level Security, funções `SECURITY DEFINER` sem
   `search_path` fixo, permissões amplas para `PUBLIC`/`anon`, colunas que parecem segredos em texto puro
+- [ ] **Saúde das tabelas**: linhas mortas e inchaço (tabelas, índices, TOAST), tabelas que nunca passaram
+  por VACUUM ou ANALYZE, updates que não podem ser HOT porque mudam uma coluna indexada, tabelas lidas
+  sempre por varredura completa
+- [ ] **Carga de queries** (`pg_stat_statements`): queries mais lentas e tempo gasto por tabela, ligados ao
+  grafo, e sugestões de índice para filtros e ordenações que não são chaves estrangeiras
+- [ ] **Desempenho de RLS e Realtime no Supabase**: políticas que chamam `auth.uid()` ou uma função a cada
+  linha, funções de política que varrem outras tabelas, tabelas publicadas no Realtime com `REPLICA IDENTITY FULL`
 - [ ] **Servidor MCP**: deixar agentes de IA consultarem diretamente o schema, os achados e as dependências das views
 
 ## Uso de IA
