@@ -49,6 +49,11 @@ def parse_explain(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(rules)
 
 
+def with_id(label: str, f: Finding) -> str:
+    """"orders(user_id) (F-7k2mq)": a label people (and assistants) can refer to."""
+    return f"{label} ({f.id})" if f.id else label
+
+
 def sev_rank(severity: str) -> int:
     return SEVERITIES.index(severity)
 
@@ -159,14 +164,16 @@ def all_fixed(findings: list[Finding]) -> bool:
 def sql_script(findings: Iterable[Finding], annotate: bool = False) -> str | None:
     """The fixes of several findings as one script. A comment every fix starts with
     (e.g. "-- after confirming no code uses it:") is said once, at the top.
-    ``annotate`` ends each fix with its finding's facts as a comment."""
+    ``annotate`` ends each fix with its finding's id and facts as a comment."""
     fixes = []
     for f in findings:
         if not f.suggestion:
             continue
         lines = f.suggestion.splitlines()
-        if annotate and f.facts:
-            lines[-1] += "  -- " + f.facts.replace("`", "")
+        if annotate:
+            note = ": ".join(x for x in (f.id, (f.facts or "").replace("`", "")) if x)
+            if note:
+                lines[-1] += "  -- " + note
         fixes.append(lines)
     if not fixes:
         return None
