@@ -557,9 +557,16 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 - [x] **Ignore findings by id + baseline file**: `[[ignore]] id = "F-mpqt2"` with a reason, and
   `dbsight baseline` to accept the current findings as known debt, so `--fail-on` only counts new ones; stale
   entries are reported (`--fail-on-stale`, `dbsight baseline --prune`)
+- [ ] **Sharper rules** (from comparing dbsight with a raw-SQL audit of a production database): quieter
+  `fk-without-index` (parent size and activity, audit columns like `*_by`), no `unused-index` on tables too small
+  for any index to be used, one fix instead of two contradictory ones when an unused partial index leads with the
+  FK columns, a runnable `no-primary-key` fix, and a milder `orphan-table` for isolated tables in active use
+- [ ] **Read-only enforced**: every transaction opened `READ ONLY` (connection poolers drop
+  `default_transaction_read_only`), SQLite files opened read-only
 - [ ] Docker image
 - [ ] **Supabase**: connect with the project's connection string (direct or pooler), handle its built-in
-  schemas (`auth`, `storage`, `realtime`...) and show Row Level Security policies in table details
+  schemas (`auth`, `storage`, `realtime`...), show Row Level Security policies in table details and infer
+  `user_id` / `*_by` links to `auth.users` or `profiles`
 - [ ] **Functions, procedures and triggers**: list them, link them to the tables they touch and show
   call counts and time (`pg_stat_user_functions`)
 - [ ] **Supabase Edge Functions**: inventory and invocation/error stats through the Supabase Management API
