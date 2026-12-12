@@ -70,6 +70,13 @@ All notable changes to this project are documented here. The format follows
 - HTML: finding ids in the details, a **Copy [[ignore]]** button on each finding, and accepted and ignored
   findings listed greyed in the table's details.
 
+### Changed
+
+- `no-primary-key` suggestions are runnable SQL instead of an `ADD PRIMARY KEY (<column>)` placeholder: a unique
+  NOT NULL column set when there is one (on PostgreSQL, `ADD PRIMARY KEY USING INDEX`), else a NOT NULL `id`
+  column, else a new surrogate `id` column (`GENERATED ALWAYS AS IDENTITY` on PostgreSQL, `AUTO_INCREMENT` on
+  MySQL), with a comment to check a natural key for duplicates first.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
