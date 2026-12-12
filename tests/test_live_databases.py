@@ -313,3 +313,31 @@ reason = "append-only"
     assert (ignored["rule"], ignored["table"], ignored["reason"]) == ("no-primary-key", "audit_log", "append-only")
     assert any(f["rule"] == "hub-table" for f in report["findings"])
     assert main(["report", url, "--config", str(cfg), "--no-config", "--fail-on", "high"]) == 1
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_report_layout(dialect, tmp_path, capsys):
+    """Folding, grouping and filters on a real database: every finding still shows up."""
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    _load_fixture(url)
+    import json
+
+    from dbsight.cli import main
+
+    main(["report", url, "--no-config", "-f", "json"])
+    data = json.loads(capsys.readouterr().out)
+    findings = data["findings"]
+    assert findings and set(data["rules"]) == {f["rule"] for f in findings}
+    for args in ([], ["--group-by", "rule", "-v"], ["--group-by", "table"], ["-f", "markdown"]):
+        main(["report", url, "--no-config", *args])
+        out = capsys.readouterr().out
+        for f in findings:
+            label = f["subject"] or f["table"]
+            fix = f["suggestion"].splitlines()[-1] if f["suggestion"] else "\0"  # -v: the script is the list
+            assert label in out or f["title"] in out or f["title"].replace("`", "") in out or fix in out, (args, f)
+    main(["report", url, "--no-config", "--min-severity", "high", "--top", "0"])
+    out = capsys.readouterr().out
+    lower = [f for f in findings if f["severity"] != "high"]
+    assert ("Hidden:" in out) == bool(lower)

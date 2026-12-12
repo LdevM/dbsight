@@ -76,6 +76,14 @@ class Finding:
     detail: str
     suggestion: str | None = None
     tables: list[str] = field(default_factory=list)  # every table involved
+    # Short label for lists of findings of one rule, e.g. "orders(user_id)"; default: the table.
+    subject: str | None = None
+    # What only this finding says, next to the rule's generic text (RULE_DOCS), e.g. "~9,000 rows".
+    facts: str | None = None
+
+    @property
+    def label(self) -> str:
+        return self.subject or self.table or self.title
 
 
 @dataclass
@@ -138,6 +146,7 @@ class Report:
             "schema": self.schema.to_dict(),
             "edges": [asdict(e) for e in self.edges],
             "findings": [asdict(f) for f in self.findings],
+            "rules": rule_docs(self.findings + [i.finding for i in self.ignored]),
             "components": self.components,
             "degree": self.degree,
             "ignored": [i.to_dict() for i in self.ignored],
@@ -382,6 +391,7 @@ def rule_no_primary_key(ctx: Context) -> Iterable[Finding]:
                 "replication and many ORMs won't work on this table.",
                 f"ALTER TABLE {ctx.q(t.id)} ADD PRIMARY KEY (<column>);",
                 [t.id],
+                facts=_rows(t),
             )
 
 
@@ -406,6 +416,7 @@ def rule_orphan_table(ctx: Context) -> Iterable[Finding]:
                 "(see the inferred-relation findings).",
                 None,
                 [t.id, *others],
+                facts="columns suggest links to " + ", ".join(f"`{o}`" for o in others),
             )
         elif t.row_count == 0 and t.activity:
             yield Finding(
@@ -418,6 +429,7 @@ def rule_orphan_table(ctx: Context) -> Iterable[Finding]:
                 "relationship to the rows it refers to.",
                 None,
                 [t.id],
+                facts=f"empty, but {t.activity:,} reads/writes",
             )
         elif t.row_count == 0:
             unused = (" and the database recorded no reads or writes on it since statistics "
@@ -430,6 +442,7 @@ def rule_orphan_table(ctx: Context) -> Iterable[Finding]:
                 "migration. Search the code for it before dropping.",
                 f"-- after confirming no code uses it:\nDROP TABLE {ctx.q(t.id)};",
                 [t.id],
+                facts="empty" + (", no reads or writes" if t.activity == 0 else ""),
             )
         else:
             rows = f" It holds ~{t.row_count:,} rows." if t.row_count else ""
@@ -441,6 +454,7 @@ def rule_orphan_table(ctx: Context) -> Iterable[Finding]:
                 "document why it stands alone; if it isn't, archive and drop it.",
                 None,
                 [t.id],
+                facts=_rows(t),
             )
 
 
@@ -489,6 +503,8 @@ def rule_fk_without_index(ctx: Context) -> Iterable[Finding]:
             + " An index on the FK column(s) usually fixes slow joins and lock contention." + size_note,
             f"CREATE INDEX {ctx.q(ix_name)} ON {ctx.q(t.id)} ({cols});",
             [t.id, e.target],
+            subject=f"{t.id}({', '.join(e.columns)})",
+            facts=", ".join(filter(None, [f"references `{e.target}`", _rows(t)])),
         )
 
 
@@ -505,6 +521,8 @@ def rule_inferred_relation(ctx: Context) -> Iterable[Finding]:
             f"ALTER TABLE {ctx.q(e.source)} ADD CONSTRAINT {ctx.q(fk_name)}\n"
             f"  FOREIGN KEY ({ctx.q(col)}) REFERENCES {ctx.q(e.target)} ({ctx.q(e.ref_columns[0])});",
             [e.source, e.target],
+            subject=f"{e.source}.{col}",
+            facts=f"looks like a reference to `{e.target}`",
         )
 
 
@@ -530,6 +548,8 @@ def rule_fk_type_mismatch(ctx: Context) -> Iterable[Finding]:
                      if _is_mysql(ctx.dialect) else
                      f"ALTER TABLE {ctx.q(src.id)} ALTER COLUMN {ctx.q(c)} TYPE {b.type};"),
                     [src.id, dst.id],
+                    subject=f"{src.id}.{c}",
+                    facts=f"{a.type}, references `{dst.id}.{rc}` ({b.type})",
                 )
 
 
@@ -558,6 +578,20 @@ def _frees(t: Table, name: str) -> str:
     if ix is None or not ix.size_bytes:
         return ""
     return f" Dropping it frees ~{human_bytes(ix.size_bytes)}."
+
+
+def _size(t: Table, name: str) -> str:
+    """", 120 MB" for an index of known size."""
+    ix = next((ix for ix in t.indexes if ix.name == name), None)
+    return _bytes(ix.size_bytes if ix else None)
+
+
+def _bytes(n: int | None) -> str:
+    return f", {human_bytes(n)}" if n else ""
+
+
+def _rows(t: Table) -> str | None:
+    return f"~{t.row_count:,} rows" if t.row_count else None
 
 
 def _redundant_indexes(t: Table) -> Iterable[tuple[str, list[str], str, list[str], str]]:
@@ -603,6 +637,9 @@ def rule_redundant_index(ctx: Context) -> Iterable[Finding]:
                 + _frees(t, name_a),
                 _drop_index_sql(ctx, t, name_a),
                 [t.id],
+                subject=f"{t.id}.{name_a}",
+                facts=f"on `{t.id}`: ({', '.join(cols_a)}) {reason} `{name_b}` ({', '.join(cols_b)})"
+                + _size(t, name_a),
             )
 
 
@@ -663,6 +700,9 @@ def rule_unused_index(ctx: Context) -> Iterable[Finding]:
                 "-- after checking replicas and rare jobs:\n"
                 + _drop_index_sql(ctx, t, ix.name, concurrently=True),
                 [t.id],
+                subject=f"{t.id}.{ix.name}",
+                facts=f"on `{t.id}` ({', '.join(ix.columns)}), table read {t.reads:,} times"
+                + _size(t, ix.name),
             )
 
 
@@ -688,6 +728,7 @@ def rule_unread_table(ctx: Context) -> Iterable[Finding]:
                 + size,
                 None,
                 [t.id],
+                facts=f"{writes:,} rows written, 0 reads" + _bytes(t.total_bytes),
             )
         elif t.row_count:
             yield Finding(
@@ -698,6 +739,7 @@ def rule_unread_table(ctx: Context) -> Iterable[Finding]:
                 "search the code for it, then archive and drop it." + size,
                 None,
                 [t.id],
+                facts=f"~{t.row_count:,} rows, no reads or writes" + _bytes(t.total_bytes),
             )
 
 
@@ -721,6 +763,7 @@ def rule_unread_materialized_view(ctx: Context) -> Iterable[Finding]:
             "counted here) before dropping it.",
             f"-- after confirming nothing queries it:\nDROP MATERIALIZED VIEW {ctx.q(v.id)};",
             [v.id],
+            facts=human_bytes(v.total_bytes) if v.total_bytes else None,
         )
 
 
@@ -734,6 +777,7 @@ def rule_circular_dependency(ctx: Context) -> Iterable[Finding]:
             "constraints or nullable FKs. Make sure the cycle is intentional.",
             None,
             comp,
+            subject=" ↔ ".join(comp),
         )
 
 
@@ -753,6 +797,7 @@ def rule_isolated_cluster(ctx: Context) -> Iterable[Finding]:
             "that lost its link to the core model.",
             None,
             comp,
+            subject=", ".join(comp),
         )
 
 
@@ -767,6 +812,7 @@ def rule_hub_table(ctx: Context) -> Iterable[Finding]:
             "performance ripple across the whole database; keep it lean and well indexed.",
             None,
             [tid],
+            facts=f"{deg} relationships",
         )
 
 
@@ -780,6 +826,7 @@ def rule_wide_table(ctx: Context) -> Iterable[Finding]:
                 "moving rarely used or optional columns into a 1:1 side table.",
                 None,
                 [t.id],
+                facts=f"{len(t.columns)} columns",
             )
 
 
@@ -821,6 +868,97 @@ def rule_name(rule: Rule) -> str:
 
 
 RULE_NAMES = sorted(rule_name(r) for r in RULES)
+
+
+@dataclass(frozen=True)
+class RuleDoc:
+    """What a rule means, said once: reports print it above a list of its findings
+    instead of repeating it for each one (the findings' own ``facts`` say the rest)."""
+
+    summary: str  # a plural heading: "Foreign keys without an index"
+    why: str
+
+
+RULE_DOCS: dict[str, RuleDoc] = {
+    "no-primary-key": RuleDoc(
+        "Tables without a primary key",
+        "Without a primary key rows can't be uniquely identified: duplicates creep in, updates/deletes "
+        "by row are unreliable, and logical replication and many ORMs won't work on the table."),
+    "orphan-table": RuleDoc(
+        "Isolated tables",
+        "Nothing references these tables and they reference nothing. Empty ones nobody touches are "
+        "likely dead weight from an old feature or migration (search the code before dropping them); "
+        "empty ones with activity are probably transient (queues, locks); ones with data may be logs "
+        "or lookups worth documenting; ones whose columns name other tables are probably missing "
+        "foreign keys (see inferred-relation)."),
+    "fk-without-index": RuleDoc(
+        "Foreign keys without an index",
+        "Joins along the foreign key, and every DELETE/UPDATE on the referenced table, must scan the "
+        "referencing table to check the constraint. An index on the FK column(s) usually fixes slow "
+        "joins and lock contention. On small tables it's cheap to ignore until they grow."),
+    "inferred-relation": RuleDoc(
+        "Columns that look like undeclared foreign keys",
+        "The column name matches another table, but there is no constraint. Orphaned rows can "
+        "accumulate silently, and tools (and people) can't see the relationship. Clean invalid "
+        "values first, then add the constraint and an index."),
+    "fk-type-mismatch": RuleDoc(
+        "Foreign keys with a different type than the column they reference",
+        "Columns on both sides of a relationship should have the same type. Mismatches force implicit "
+        "casts on joins (which can prevent index use) and can overflow, e.g. an INTEGER pointing at a "
+        "BIGINT id, or a VARCHAR holding numeric ids."),
+    "redundant-index": RuleDoc(
+        "Redundant indexes",
+        "Another index on the same table has the same columns, or starts with them, so it already "
+        "serves the same lookups. The redundant one only costs disk space and slows down writes."),
+    "unused-index": RuleDoc(
+        "Indexes that were never used",
+        "The database recorded no scans of these indexes since statistics were last reset, while their "
+        "tables were read. Every write still has to maintain them. Before dropping one, check read "
+        "replicas (their usage isn't counted here) and rare jobs such as month-end reports."),
+    "unread-table": RuleDoc(
+        "Tables nothing reads",
+        "The database recorded no reads of these tables since statistics were last reset. Tables that "
+        "are only written are expected for audit logs, outboxes and archives; otherwise something keeps "
+        "producing data no feature uses. Tables with data and no activity at all may be left over from "
+        "an old feature."),
+    "unread-materialized-view": RuleDoc(
+        "Materialized views nothing reads",
+        "The database recorded no reads of these materialized views since statistics were last reset, "
+        "but every REFRESH MATERIALIZED VIEW still recomputes them. Check scheduled jobs and reports "
+        "(and read replicas, whose reads aren't counted here) before dropping one."),
+    "circular-dependency": RuleDoc(
+        "Circular references",
+        "These tables reference each other in a cycle. Inserting, deleting, truncating and restoring "
+        "them requires deferred constraints or nullable FKs. Make sure the cycle is intentional."),
+    "isolated-cluster": RuleDoc(
+        "Islands of tables disconnected from the main model",
+        "These tables only relate to each other. That can be a separate bounded context (fine, maybe "
+        "worth its own schema) or a feature that lost its link to the core model."),
+    "hub-table": RuleDoc(
+        "Hub tables",
+        "Many tables depend on these. Changes to them, locks on them and their performance ripple "
+        "across the whole database; keep them lean and well indexed."),
+    "wide-table": RuleDoc(
+        "Wide tables",
+        "Very wide tables make every row (and every cache page) heavier. Consider moving rarely used "
+        "or optional columns into a 1:1 side table."),
+    "empty-table": RuleDoc(
+        "Empty tables",
+        "These tables have relationships but no rows (or the database hasn't collected statistics "
+        "yet). Check whether the features behind them are still alive."),
+}
+
+_DESTRUCTIVE = re.compile(r"\bDROP\s+(TABLE|INDEX|MATERIALIZED\s+VIEW)\b", re.IGNORECASE)
+
+
+def is_destructive(f: Finding) -> bool:
+    """True when the suggested fix drops something: never offered as a first step."""
+    return bool(f.suggestion and _DESTRUCTIVE.search(f.suggestion))
+
+
+def rule_docs(findings: Iterable[Finding]) -> dict[str, dict]:
+    """The RULE_DOCS entries of the rules these findings come from, for JSON outputs."""
+    return {r: asdict(RULE_DOCS[r]) for r in sorted({f.rule for f in findings}) if r in RULE_DOCS}
 
 
 def analyze(schema: Schema, rules: list[Rule] | None = None, ignore: Iterable[str | Ignore] = (),

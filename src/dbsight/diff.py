@@ -21,7 +21,18 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .analysis import RULES, SEVERITIES, Finding, Ignore, IgnoredFinding, Report, Thresholds, analyze, rule_name
+from .analysis import (
+    RULES,
+    SEVERITIES,
+    Finding,
+    Ignore,
+    IgnoredFinding,
+    Report,
+    Thresholds,
+    analyze,
+    rule_docs,
+    rule_name,
+)
 from .model import Column, ForeignKey, Index, Schema, Table, View
 
 # Rules whose findings follow traffic and row counts, not the schema. They only
@@ -97,6 +108,8 @@ class SchemaDiff:
             "new_findings": [asdict(f) for f in self.new_findings],
             "resolved_findings": [asdict(f) for f in self.resolved_findings],
             "ignored_new_findings": [i.to_dict() for i in self.ignored_findings],
+            "rules": rule_docs(self.new_findings + self.resolved_findings
+                               + [i.finding for i in self.ignored_findings]),
             "notes": self.notes,
             "config": self.config,
         }

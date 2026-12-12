@@ -41,6 +41,7 @@ Every finding comes with an explanation and, when possible, the SQL to fix it.
 - 🪟 **Views and materialized views** as their own nodes, linked to the tables and views they read (from the database's catalog, never guessed), with their SQL definition in the details.
 - 🧠 **Inferred relations**: finds `<thing>_id` columns that point at a `<things>` table without a foreign key, and draws them as dashed lines.
 - 📄 **Single self-contained HTML file**: works offline, no server, easy to attach to a ticket or PR.
+- 📚 **Reports that scale**: on a big schema a rule that fires 40 times is one block (the explanation once, the list, one SQL script), with a "start here" list of the first fixes, `--group-by rule|table`, `--explain RULE` and `--min-severity`. See [The terminal report](#the-terminal-report).
 - 🤖 **CI-ready**: `dbsight report --fail-on high` fails the build when someone adds a table without a primary key.
 - ⚙️ **Project config**: thresholds, ignored rules (everywhere or per table) and default options in `dbsight.toml` or `pyproject.toml`; reports always list what was ignored. See [Configuration](#configuration-dbsighttoml).
 - 🔀 **Schema diff**: `dbsight diff` shows what a migration added, removed or changed, and which findings it introduced or resolved, as text, a Markdown PR comment or JSON.
@@ -95,9 +96,9 @@ dbsight html --open
 | Command | What it does |
 |---|---|
 | `dbsight html [URL]` | Generates the interactive graph (`dbsight.html` by default). `--open` opens it in the browser. |
-| `dbsight report [URL]` | Prints the findings. `-v` explains each one and shows the SQL fix. `-f markdown\|json` for other formats. `--fail-on SEVERITY` exits with code 1 if there is a finding at that severity or worse. |
+| `dbsight report [URL]` | Prints the findings. `-v` explains each one and shows the SQL fix. `-f markdown\|json` for other formats. `--fail-on SEVERITY` exits with code 1 if there is a finding at that severity or worse. Layout options below. |
 | `dbsight export [URL]` | `-f mermaid` (ER diagram), `dot` (Graphviz), `json` (full report) or `schema` (snapshot to analyze later without a connection). |
-| `dbsight diff OLD [NEW]` | Compares two schemas (snapshot, URL or SQLite file, in any combination; `NEW` defaults to `$DATABASE_URL`): tables, columns, primary keys, foreign keys, indexes and views added, removed or changed, plus the findings the change introduced or resolved. `-f markdown\|json`, `-v` and `--fail-on SEVERITY` (only *new* findings count). See [Reviewing migrations](#reviewing-migrations-schema-diff). |
+| `dbsight diff OLD [NEW]` | Compares two schemas (snapshot, URL or SQLite file, in any combination; `NEW` defaults to `$DATABASE_URL`): tables, columns, primary keys, foreign keys, indexes and views added, removed or changed, plus the findings the change introduced or resolved. `-f markdown\|json`, `-v`, `--explain`, `--min-severity`, `--no-fold` and `--fail-on SEVERITY` (only *new* findings count). See [Reviewing migrations](#reviewing-migrations-schema-diff). |
 | `dbsight init` | Writes a starter `dbsight.toml` with every option commented out (`--force` overwrites). See [Configuration](#configuration-dbsighttoml). |
 | `dbsight demo` | Builds a sample database with planted problems and opens its graph. |
 
@@ -113,6 +114,17 @@ Options shared by `html`, `report` and `export` (`diff` takes all but `--no-stat
 | `--config PATH` | Read options from this file instead of the nearest `dbsight.toml` / `pyproject.toml`. |
 | `--no-config` | Ignore any config file. |
 
+Layout of `report` (text and Markdown; JSON always holds every finding). `diff` takes
+`--explain`, `--min-severity` and `--fold/--no-fold` too:
+
+| Option | Description |
+|---|---|
+| `--group-by severity\|rule\|table` | List findings by severity (default), by rule, or by table (rules are then explained once at the end). |
+| `--top N` | Size of the "start here" list (default 5, `0` hides it). Shown when the report has more findings than that. |
+| `--explain RULE` | Explanation and SQL fix for these rules only, like `-v` for part of the report. Repeatable or comma separated; `all` = `-v`. |
+| `--min-severity SEVERITY` | Hide less severe findings. They are still counted (`Hidden: 12 low · 3 info`), and `--fail-on` still sees them. |
+| `--no-fold` | List every finding on its own (the old layout) instead of one block per rule that fires 2+ times. |
+
 ### Examples
 
 ```bash
@@ -121,6 +133,9 @@ dbsight html postgresql://localhost/erp -s public -s billing -x 'django_*' -x 'a
 
 # Detailed report with the SQL fixes, saved as Markdown for a PR or wiki
 dbsight report mysql+pymysql://root@localhost/shop -f markdown -o db-report.md
+
+# Big schema: only high and medium, by table, with the SQL for missing indexes
+dbsight report "$DATABASE_URL" --min-severity medium --group-by table --explain fk-without-index
 
 # Snapshot production once, analyze it anywhere (no connection needed afterwards)
 dbsight export "$PROD_READONLY_URL" -f schema -o prod-schema.json
@@ -157,6 +172,13 @@ views = true                      # false = --no-views
 stats = true                      # false = --no-stats
 fail-on = "high"                  # report and diff
 
+[report]                          # layout of text and Markdown reports
+group-by = "severity"             # or "rule", "table"
+top = 5                           # "start here" list; 0 hides it
+explain = ["fk-without-index"]    # like --explain; ["all"] = always -v
+min-severity = "low"              # hide info findings (still counted)
+fold = true                       # false = --no-fold
+
 [diff]
 with-stats = false
 
@@ -180,8 +202,8 @@ rule = "*"                        # every rule, on these tables only
 tables = ["legacy_*"]
 ```
 
-- **The command line always wins**: `-s` and `--fail-on` replace the file's value; `-x` and
-  `--ignore` add to it. `dbsight demo` never reads a config file.
+- **The command line always wins**: `-s`, `--fail-on`, `--explain` and the other `[report]` options
+  replace the file's value; `-x` and `--ignore` add to it. `dbsight demo` never reads a config file.
 - **Mistakes are errors, not silence**: an unknown key, a rule that doesn't exist or a value of
   the wrong type stops dbsight with the file, the key and a hint
   (`dbsight.toml: [thresholds] wide-table-colums: unknown key (did you mean wide-table-columns?)`).
@@ -225,12 +247,37 @@ What you can do in it:
 - **Node size**: by connections (default), size on disk or row count (both on a log scale, so one huge table doesn't flatten the rest).
 - **Filters**: show/hide inferred relations, orphan tables and views, or only tables with issues.
 - **Click an issue** in the sidebar to highlight every table it involves.
+- **Issues grouped** by severity (default), rule or table, in collapsible groups. Like the terminal report, a
+  rule that fires 2+ times in a severity is one group (hover it for the explanation), and ◎ highlights every
+  table of a group.
 - **Deep links**: `dbsight.html#table=orders` opens with `orders` selected. Handy in tickets.
 - **Export PNG** of the whole graph.
 
 ## The terminal report
 
-<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/terminal-report.png" alt="Terminal output of dbsight report, listing findings by severity" width="720">
+<img src="https://raw.githubusercontent.com/LdevM/dbsight/main/docs/images/terminal-report.png" alt="Terminal output of dbsight report: a start-here list of five fixes, then the findings by severity, with repeated ones folded into one line per rule" width="720">
+
+Built for big schemas, where one rule can fire dozens of times:
+
+- **Repeated findings are folded**: when a rule fires 2+ times at a severity, it's one block. Without
+  `-v` that's one line plus the list of tables (`MEDIUM Foreign keys without an index (3)` followed by
+  `order_items(product_id), order_items(order_id), …`). With `-v` the explanation comes once, then
+  **one SQL script** to copy, each fix ending with what is specific to it
+  (`CREATE INDEX … ("order_id");  -- references orders, ~14,000 rows`); findings without a fix are listed
+  the same way. Markdown does the same. `--no-fold` brings back one entry per finding.
+- **Start here**: the first fixes to make, as a suggestion: worst severity first, then findings with a SQL
+  fix, then the biggest tables (size on disk, rows, reads). Fixes that drop something (`DROP TABLE`,
+  `DROP INDEX`) never appear there, and no more than 2 come from the same rule.
+- **Less to read when you want**: `--min-severity medium` hides the rest but still counts it,
+  `--explain fk-without-index` explains only that rule, and `--group-by table` gives each table's findings
+  together (handy to hand a list to whoever owns them).
+
+```
+  HIGH   Tables without a primary key (2)  no-primary-key
+         audit_log, import_tmp
+  MEDIUM Foreign keys without an index (3)  fk-without-index
+         order_items(product_id), order_items(order_id), orders(shipping_address_id)
+```
 
 ## What dbsight checks
 
@@ -318,7 +365,8 @@ A comment looks like this:
   - ➕ column `phone` VARCHAR(20)
 
 ### New findings (1): 🟠 1 medium
-(each one with its explanation and SQL fix)
+(each one collapsed, with its explanation and SQL fix; a rule that fires
+ 2+ times is one block with a single SQL script)
 ```
 
 How the comparison works:
@@ -376,9 +424,9 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 - [x] Diff between two snapshots ("what changed in this migration?")
 - [x] Views and materialized views as graph nodes
 - [x] Config file (`dbsight.toml`) for thresholds and ignored rules
-- [ ] **Reports that scale to big schemas**: `report --group-by rule|table`, repeated findings folded into
-  one block (one explanation, then the list of fixes), a "top actions" summary to start with, and a finer `-v`
-  (e.g. only for some rules)
+- [x] **Reports that scale to big schemas**: `report --group-by rule|table`, repeated findings folded into
+  one block (one explanation, then the list of fixes), a "start here" list of fixes, `--explain RULE` and
+  `--min-severity`
 - [ ] **Context for AI assistants** (`dbsight context`): a compact Markdown summary to paste into Claude,
   Cursor, ChatGPT and the like: one line per table (columns, keys, rows, size), deduplicated findings with
   stable ids (`F12`) and their SQL fixes, plus the caveats that prevent wrong conclusions (statistics age,
