@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .analysis import RULE_NAMES, SEVERITIES, Ignore, Thresholds
+from .present import ALL, GROUP_BY
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -36,6 +37,12 @@ class Config:
     stats: bool | None = None
     fail_on: str | None = None
     diff_with_stats: bool | None = None
+    # [report]: layout defaults of text and Markdown reports (None = not set)
+    group_by: str | None = None
+    top: int | None = None
+    explain: list[str] | None = None
+    min_severity: str | None = None
+    fold: bool | None = None
     thresholds: Thresholds = field(default_factory=Thresholds)
     ignore: list[Ignore] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -90,7 +97,8 @@ def resolve_config(path: str | None = None, disabled: bool = False) -> Config:
 # Reading and validating
 # --------------------------------------------------------------------------- #
 
-_TOP = {"schemas", "exclude", "views", "stats", "fail-on", "diff", "thresholds", "ignore"}
+_TOP = {"schemas", "exclude", "views", "stats", "fail-on", "report", "diff", "thresholds", "ignore"}
+_REPORT = {"group-by", "top", "explain", "min-severity", "fold"}
 _DIFF = {"with-stats"}
 _IGNORE = {"rule", "tables", "reason"}
 _THRESHOLDS = {f.name.replace("_", "-"): f.name for f in fields(Thresholds)}
@@ -154,6 +162,34 @@ def _parse(data: dict, path: Path, prefix: str) -> Config:
         cfg.fail_on = typed(data["fail-on"], "str", f"{prefix}fail-on")
         if cfg.fail_on not in SEVERITIES:
             raise fail(f"{prefix}fail-on", f"expected one of {', '.join(SEVERITIES)}, got {_show(cfg.fail_on)}")
+
+    report = data.get("report", {})
+    if not isinstance(report, dict):
+        raise fail(f"{prefix}report", "expected a [report] table")
+    unknown(report, _REPORT, f"[{prefix}report] ")
+    where = f"[{prefix}report] "
+    if "group-by" in report:
+        cfg.group_by = typed(report["group-by"], "str", where + "group-by")
+        if cfg.group_by not in GROUP_BY:
+            raise fail(where + "group-by", f"expected one of {', '.join(GROUP_BY)}, got {_show(cfg.group_by)}")
+    if "top" in report:
+        cfg.top = typed(report["top"], "int", where + "top")
+        if cfg.top < 0:
+            raise fail(where + "top", f"must be 0 or more, got {cfg.top}")
+    if "explain" in report:
+        cfg.explain = typed(report["explain"], "list", where + "explain")
+        for rule in cfg.explain:
+            if rule != ALL and rule not in RULE_NAMES:
+                hint = difflib.get_close_matches(rule, RULE_NAMES, n=1)
+                tip = f" (did you mean {hint[0]}?)" if hint else f'; use "all" or one of: {", ".join(RULE_NAMES)}'
+                raise fail(where + "explain", f"no rule named {_show(rule)}{tip}")
+    if "min-severity" in report:
+        cfg.min_severity = typed(report["min-severity"], "str", where + "min-severity")
+        if cfg.min_severity not in SEVERITIES:
+            raise fail(where + "min-severity",
+                       f"expected one of {', '.join(SEVERITIES)}, got {_show(cfg.min_severity)}")
+    if "fold" in report:
+        cfg.fold = typed(report["fold"], "bool", where + "fold")
 
     diff = data.get("diff", {})
     if not isinstance(diff, dict):
@@ -232,6 +268,14 @@ INIT_TEMPLATE = """\
 
 # dbsight report / diff exit with status 1 on a finding at this severity or worse.
 # fail-on = "high"
+
+[report]
+# Layout of text and Markdown reports (JSON always holds everything).
+# group-by = "severity"        # or "rule", "table"
+# top = 5                      # "start here" list size; 0 hides it
+# explain = []                 # rules the text report explains, with SQL (["all"] = -v)
+# min-severity = "info"        # hide less severe findings (still counted)
+# fold = true                  # one block per rule when it fires 2+ times
 
 [diff]
 # Also compare findings that follow traffic (unused-index, unread-table, ...).

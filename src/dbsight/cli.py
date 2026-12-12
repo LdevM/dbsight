@@ -25,6 +25,7 @@ from .config import CONFIG_FILE, Config, ConfigError, init_text, resolve_config
 from .diff import STATS_RULES, diff, exclude_tables, without_views
 from .introspect import IntrospectionError, introspect
 from .model import Schema
+from .present import GROUP_BY, ReportOptions, parse_explain
 from .render import (
     to_diff_json,
     to_diff_markdown,
@@ -135,6 +136,51 @@ def _apply_config(args) -> None:
     if hasattr(args, "with_stats"):
         args.with_stats = args.with_stats or bool(cfg.diff_with_stats)
     args.ignores = cfg.ignore + [Ignore(rule) for rule in args.ignore or []]
+    if hasattr(args, "explain"):
+        args.opts = _report_options(args, cfg)
+
+
+def _report_options(args, cfg: Config) -> ReportOptions:
+    """Layout of text/Markdown reports: command line, then [report], then defaults."""
+    d = ReportOptions()
+    try:
+        explain = parse_explain(args.explain) if args.explain else tuple(cfg.explain or ())
+    except ValueError as exc:
+        raise SystemExit(f"error: --explain: no rule named {exc} (use 'all' or one of: "
+                         f"{', '.join(RULE_NAMES)})") from None
+    def pick(cli, conf, default):
+        return next((v for v in (cli, conf) if v is not None), default)
+    return ReportOptions(
+        group_by=pick(getattr(args, "group_by", None), cfg.group_by, d.group_by),
+        top=pick(getattr(args, "top", None), cfg.top, d.top),
+        explain=explain,
+        min_severity=pick(args.min_severity, cfg.min_severity, d.min_severity),
+        fold=pick(args.fold, cfg.fold, d.fold),
+    )
+
+
+def _top(value: str) -> int:
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return n
+
+
+def _layout_args(p: argparse.ArgumentParser, report: bool = True) -> None:
+    """Options that change how findings are shown, never which ones count (--fail-on)."""
+    if report:
+        p.add_argument("--group-by", choices=GROUP_BY,
+                       help="list findings by severity (default), rule or table")
+        p.add_argument("--top", type=_top, metavar="N",
+                       help="size of the 'start here' list of fixes (default: 5; 0 hides it)")
+    p.add_argument("--explain", action="append", metavar="RULE",
+                   help="explain these rules and show their SQL fixes, like -v but only for them "
+                        "(repeatable or comma separated; 'all' = -v)")
+    p.add_argument("--min-severity", choices=SEVERITIES, metavar="SEVERITY",
+                   help="hide less severe findings; they are still counted, and --fail-on still sees them")
+    p.add_argument("--fold", action=argparse.BooleanOptionalAction, default=None,
+                   help="show a rule that fires 2+ times as one block: explanation once, then the list "
+                        "and one SQL script (default: on; --no-fold lists every finding on its own)")
 
 
 def _shown_path(path: Path) -> str:
@@ -178,11 +224,11 @@ def cmd_html(args) -> int:
 def cmd_report(args) -> int:
     report = _analyze(load_schema(args.url, args), args)
     if args.format == "markdown":
-        text = to_markdown(report)
+        text = to_markdown(report, args.opts)
     elif args.format == "json":
         text = to_json(report)
     else:
-        text = to_text(report, color=_color(args.output), verbose=args.verbose)
+        text = to_text(report, color=_color(args.output), verbose=args.verbose, opts=args.opts)
     _write(text, args.output)
     return 1 if _fails(report.findings, args.fail_on) else 0
 
@@ -219,11 +265,11 @@ def cmd_diff(args) -> int:
                   config=_shown_path(args.cfg.path) if args.cfg.path else None,
                   old_label=_label(args.old, old), new_label=_label(args.new or os.environ.get("DATABASE_URL"), new))
     if args.format == "markdown":
-        text = to_diff_markdown(result)
+        text = to_diff_markdown(result, args.opts)
     elif args.format == "json":
         text = to_diff_json(result)
     else:
-        text = to_diff_text(result, color=_color(args.output), verbose=args.verbose)
+        text = to_diff_text(result, color=_color(args.output), verbose=args.verbose, opts=args.opts)
     _write(text, args.output)
     return 1 if _fails(result.new_findings, args.fail_on) else 0
 
@@ -280,6 +326,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--fail-on", choices=SEVERITIES, metavar="SEVERITY",
                    help="exit with status 1 if there is a finding at this severity or worse "
                         "(high, medium, low, info)")
+    _layout_args(r)
     r.set_defaults(func=cmd_report)
 
     e = sub.add_parser("export", help="export the graph as Mermaid, DOT or JSON")
@@ -309,6 +356,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also compare findings that depend on row counts and usage counters "
                          f"({', '.join(STATS_RULES)}); off by default because they follow traffic, "
                          "not migrations")
+    _layout_args(df, report=False)
     df.set_defaults(func=cmd_diff)
 
     i = sub.add_parser("init", help=f"write a starter {CONFIG_FILE} with every option commented out")
