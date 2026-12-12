@@ -24,15 +24,18 @@ from typing import Any
 from .analysis import (
     RULES,
     SEVERITIES,
+    AcceptedFinding,
     Finding,
     Ignore,
     IgnoredFinding,
     Report,
     Thresholds,
     analyze,
+    apply_baseline,
     rule_docs,
     rule_name,
 )
+from .baseline import Baseline
 from .model import Column, ForeignKey, Index, Schema, Table, View
 
 # Rules whose findings follow traffic and row counts, not the schema. They only
@@ -65,6 +68,8 @@ class SchemaDiff:
     notes: list[str] = field(default_factory=list)
     ignored_findings: list[IgnoredFinding] = field(default_factory=list)  # new ones an ignore hid
     config: str | None = None
+    accepted_findings: list[AcceptedFinding] = field(default_factory=list)  # new ones the baseline accepts
+    baseline: str | None = None
 
     def tables(self, kind: str) -> list[str]:
         if kind == "changed":
@@ -91,6 +96,7 @@ class SchemaDiff:
             "new_findings_by_severity": by_sev,
             "resolved_findings": len(self.resolved_findings),
             "ignored_new_findings": len(self.ignored_findings),
+            **({"accepted_new_findings": len(self.accepted_findings)} if self.baseline else {}),
         }
 
     def to_dict(self) -> dict:
@@ -108,10 +114,13 @@ class SchemaDiff:
             "new_findings": [asdict(f) for f in self.new_findings],
             "resolved_findings": [asdict(f) for f in self.resolved_findings],
             "ignored_new_findings": [i.to_dict() for i in self.ignored_findings],
+            "accepted_new_findings": [a.to_dict() for a in self.accepted_findings],
             "rules": rule_docs(self.new_findings + self.resolved_findings
-                               + [i.finding for i in self.ignored_findings]),
+                               + [i.finding for i in self.ignored_findings]
+                               + [a.finding for a in self.accepted_findings]),
             "notes": self.notes,
             "config": self.config,
+            "baseline": self.baseline,
         }
 
 
@@ -424,12 +433,14 @@ def diff_findings(old: list[Finding], new: list[Finding]) -> tuple[list[Finding]
 
 def diff(old: Schema, new: Schema, ignore: Iterable[str | Ignore] = (), with_stats: bool = False,
          old_label: str = "old", new_label: str = "new", thresholds: Thresholds | None = None,
-         config: str | None = None) -> SchemaDiff:
+         config: str | None = None, baseline: Baseline | None = None) -> SchemaDiff:
     """Compare two schemas: structural changes plus new and resolved findings.
 
     Without ``with_stats``, row counts, usage counters and sizes are dropped from
     both sides first: they change with traffic, not with migrations, and a fresh
     CI database would otherwise make every new table look empty and unused.
+
+    A new finding the ``baseline`` already accepts is listed as accepted, not new.
     """
     ignore = list(ignore)
     rules = RULES
@@ -451,8 +462,12 @@ def diff(old: Schema, new: Schema, ignore: Iterable[str | Ignore] = (), with_sta
     hidden, _ = diff_findings([i.finding for i in old_report.ignored], [i.finding for i in new_report.ignored])
     hidden_ids = {id(f) for f in hidden}
     ignored = [i for i in new_report.ignored if id(i.finding) in hidden_ids]
+    accepted = []
+    if baseline is not None:
+        added, accepted, _ = apply_baseline(baseline, added)
     if old.dialect != new.dialect:
         notes.append(f"comparing {old.dialect} with {new.dialect}: column types and defaults are "
                      "written differently by each database, so many columns will show as changed")
     return SchemaDiff(old_report, new_report, diff_schemas(old, new), added, resolved,
-                      old_label, new_label, notes, ignored, config)
+                      old_label, new_label, notes, ignored, config, accepted,
+                      baseline.label if baseline is not None else None)

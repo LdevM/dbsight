@@ -382,11 +382,26 @@ def _caveats(report: Report, scope: _Scope, findings: list[Finding], hidden: lis
     if report.ignored:
         per: dict[tuple[str, str | None], list[str]] = {}
         for i in report.ignored:
-            per.setdefault((i.finding.rule, i.reason), []).append(i.finding.id or "")
-        parts = [f"{len(ids)} {rule}" + (f" ({reason})" if reason else "") for (rule, reason), ids in per.items()]
-        out.append("- Ignored on purpose by the project's config: " + "; ".join(parts)
+            per.setdefault((i.finding.rule, i.reason), []).append(_tagged(i.finding))
+        parts = [f"{len(ids)} {rule}" + (f" ({reason})" if reason else "") + f": {', '.join(ids)}"
+                 for (rule, reason), ids in per.items()]
+        out.append("- Ignored on purpose by the project's config (fine as they are): " + "; ".join(parts)
                    + ". Don't suggest these again unless asked.")
-    fired = {f.rule for f in report.findings} | {i.finding.rule for i in report.ignored}
+    if report.accepted:
+        by_rule: dict[str, list[str]] = {}
+        for a in report.accepted:
+            by_rule.setdefault(a.finding.rule, []).append(_tagged(a.finding))
+        parts = [f"{len(ids)} {rule}: {', '.join(ids)}" for rule, ids in by_rule.items()]
+        reasons = sorted({a.reason for a in report.accepted if a.reason})
+        out.append(f"- Accepted as known debt in {report.baseline} ({len(report.accepted)} findings, not listed "
+                   "above): " + "; ".join(parts) + "."
+                   + (f" Reasons given: {'; '.join(reasons)}." if reasons else "")
+                   + " The team knows about them: don't raise them unless asked; they are still real "
+                   "if the question is what to fix.")
+    worse = [f for f in report.findings if f.baseline_severity]
+    if worse:
+        out.append(f"- Got worse since accepted in the baseline: {', '.join(_tagged(f) for f in worse)}.")
+    fired = {f.rule for f in report.all_findings}
     clean = [r for r in RULE_NAMES if r not in fired and r not in report.not_checked]
     if clean:
         out.append("- Checked, nothing found: " + ", ".join(clean) + ".")
@@ -402,6 +417,11 @@ def _caveats(report: Report, scope: _Scope, findings: list[Finding], hidden: lis
                "permissions or replica traffic. Ask before assuming what the application does.")
     out.append("")
     return out
+
+
+def _tagged(f) -> str:
+    """"carts(user_id) F-6tkm3": what it's about, then the id to refer to it by."""
+    return f"{f.label.replace('`', '')} {f.id}" if f.id else f.label
 
 
 # --------------------------------------------------------------------------- #

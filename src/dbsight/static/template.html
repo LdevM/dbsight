@@ -151,6 +151,13 @@ input[type=search]:focus { border-color: var(--accent); }
 details.ignored { margin: 10px 0 4px; border-top: 1px solid var(--border); padding-top: 8px; }
 details.ignored summary { color: var(--muted); font-size: 12px; cursor: pointer; padding: 4px 10px; }
 details.ignored .item { opacity: .6; }
+details.ignored .rule .mono, .fid .mono { font-family: var(--mono); }
+.fid { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--faint); font-size: 11px; }
+.fid button { margin-left: auto; background: var(--panel-2); border: 1px solid var(--border); border-radius: 5px; color: var(--muted); font-size: 11px; padding: 1px 8px; cursor: pointer; }
+.fid button:hover { color: var(--text); }
+.finding.dim { opacity: .65; }
+.finding .tag { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; margin-right: 6px; }
+.stale-note { margin: 8px 10px 4px; color: var(--medium); font-size: 12px; }
 .foot { padding: 8px 18px; border-top: 1px solid var(--border); color: var(--faint); font-size: 11px; }
 .foot a { color: var(--muted); }
 </style>
@@ -259,6 +266,10 @@ details.ignored .item { opacity: .6; }
   DATA.edges.filter((e) => e.kind === "view").forEach((e) => { if (!usedBy.has(e.target)) usedBy.set(e.target, []); usedBy.get(e.target).push(e.source); });
   VIEWS.forEach((v) => { v.degree = 0; v.orphan = false; });
   const findingsByTable = new Map();
+  // accepted (baseline) and ignored findings: shown in the details panel, never counted
+  const SET_ASIDE = (DATA.accepted || []).map((f) => ({ ...f, tag: "accepted" })).concat((DATA.ignored || []).map((f) => ({ ...f, tag: "ignored" })));
+  const asideByTable = new Map();
+  SET_ASIDE.forEach((f) => (f.tables.length ? f.tables : [f.table]).forEach((t) => { if (!asideByTable.has(t)) asideByTable.set(t, []); asideByTable.get(t).push(f); }));
   DATA.findings.forEach((f, i) => { f.idx = i; (f.tables.length ? f.tables : [f.table]).forEach((t) => { if (!findingsByTable.has(t)) findingsByTable.set(t, []); findingsByTable.get(t).push(f); }); });
   const worstSev = (tid) => { const fs = (findingsByTable.get(tid) || []).filter((f) => f.table === tid); for (const s of SEV) if (fs.some((f) => f.severity === s)) return s; return null; };
 
@@ -452,6 +463,7 @@ details.ignored .item { opacity: .6; }
       </header>
       <div class="body">
         ${fs.length ? `<h3>Issues (${fs.length})</h3>` + fs.map(renderFinding).join("") : `<h3>Issues</h3><div class="ok">No issues found for this table.</div>`}
+        ${asideHtml(t.id)}
         <h3>Columns</h3>
         <table class="cols">${t.columns.map((c) => `<tr>
           <td>${c.primary_key ? '<span class="badge pk">PK</span> ' : ""}${fkCols.has(c.name) ? '<span class="badge fk">FK</span>' : ""}${ifkCols.has(c.name) ? '<span class="badge ifk">FK?</span>' : ""}</td>
@@ -505,12 +517,21 @@ details.ignored .item { opacity: .6; }
   }
 
   function renderFinding(f) {
-    return `<div class="finding ${f.severity}">
-      <div class="ft">${md(f.title)}</div>
-      <div class="fd">${md(f.detail)}</div>
-      ${f.suggestion ? `<div class="sqlbox"><div class="bar">Suggested fix<button data-copy>Copy</button></div><pre>${esc(f.suggestion)}</pre></div>` : ""}
+    const why = f.tag === "accepted" ? `accepted in ${DATA.meta.baseline || "the baseline"}${f.reason ? ": " + f.reason : ""}`
+      : f.tag === "ignored" ? `ignored by ${ignoredBy(f)}${f.reason ? ": " + f.reason : ""}` : "";
+    return `<div class="finding ${f.severity}${f.tag ? " dim" : ""}">
+      <div class="ft">${f.tag ? `<span class="tag">${f.tag}</span>` : ""}${md(f.title)}</div>
+      <div class="fd">${md(f.detail)}${why ? `<br><i>${esc(why)}</i>` : ""}</div>
+      ${f.suggestion && !f.tag ? `<div class="sqlbox"><div class="bar">Suggested fix<button data-copy>Copy</button></div><pre>${esc(f.suggestion)}</pre></div>` : ""}
+      ${f.id ? `<div class="fid"><span class="mono" title="Stable id: the same on every run while the finding is about the same thing">${esc(f.id)}</span> · ${esc(f.rule)}${f.tag === "ignored" ? "" : `<button data-snippet="${esc(f.id)}" title="Copy an [[ignore]] entry for dbsight.toml that hides exactly this finding">Copy [[ignore]]</button>`}</div>` : ""}
     </div>`;
   }
+  function asideHtml(tid) {
+    const fs = asideByTable.get(tid) || [];
+    return fs.length ? `<h3>Accepted or ignored (${fs.length})</h3>` + fs.map(renderFinding).join("") : "";
+  }
+  const snippet = (f) => `[[ignore]]\nid = "${f.id}"  # ${f.rule} · ${label(f).replace(/`/g, "")}\nreason = ""  # why this is fine as it is\n`;
+  const findingById = (id) => DATA.findings.concat(SET_ASIDE).find((f) => f.id === id);
 
   function closeDetails() {
     $("#details").classList.remove("open"); clearFocus();
@@ -520,6 +541,11 @@ details.ignored .item { opacity: .6; }
 
   $("#details").addEventListener("click", (ev) => {
     if (ev.target.closest(".close")) return closeDetails();
+    const snip = ev.target.closest("[data-snippet]");
+    if (snip) {
+      navigator.clipboard.writeText(snippet(findingById(snip.dataset.snippet))).then(() => toast("Copied: paste it into dbsight.toml and write the reason"), () => toast("Copy failed"));
+      return;
+    }
     const copy = ev.target.closest("[data-copy]");
     if (copy) {
       const sql = copy.closest(".sqlbox").querySelector("pre").textContent;
@@ -543,7 +569,9 @@ details.ignored .item { opacity: .6; }
   // findings hidden by dbsight.toml or --ignore: listed apart, so nobody forgets them
   const IGNORED = DATA.ignored || [];
   const ignoredBy = (f) => f.source === "cli" ? "--ignore" : (DATA.meta.config || f.source);
-  let ignoredOpen = false;
+  let ignoredOpen = false, acceptedOpen = false;
+  const ACCEPTED = DATA.accepted || [];
+  const STALE = DATA.stale || [];
   // Grouped like `dbsight report --group-by`: a rule that fires 2+ times in a severity is one
   // folded block (its generic text as the tooltip), so a big schema stays readable.
   const RULE_INFO = DATA.rules || {};
@@ -596,14 +624,22 @@ details.ignored .item { opacity: .6; }
   }
   function renderIssues() {
     const list = DATA.findings.filter((f) => sevOn.has(f.severity));
-    $("#issues").innerHTML = (list.length ? renderGroups(list) : `<div class="empty">${DATA.findings.length ? "No issues for the selected severities." : "No issues found. Nice schema!"}</div>`)
+    $("#issues").innerHTML = (list.length ? renderGroups(list) : `<div class="empty">${DATA.findings.length ? "No issues for the selected severities." : ACCEPTED.length ? "No new issues: everything left is accepted in the baseline." : "No issues found. Nice schema!"}</div>`)
+      + (ACCEPTED.length ? `<details class="ignored accepted"${acceptedOpen ? " open" : ""}><summary title="Known debt: listed, not counted by --fail-on">Accepted in ${esc(DATA.meta.baseline || "the baseline")} (${ACCEPTED.length})</summary>` + ACCEPTED.map((f, i) => `
+      <div class="item" data-accepted="${i}" title="${esc(f.detail)}">
+        <div class="t"><i class="dot ${f.severity}"></i><span>${md(f.title)}</span></div>
+        <div class="rule">${esc(f.rule)} · <span class="mono">${esc(f.id)}</span>${f.reason ? " · " + esc(f.reason) : ""}</div>
+      </div>`).join("") + "</details>" : "")
       + (IGNORED.length ? `<details class="ignored"${ignoredOpen ? " open" : ""}><summary>Ignored by configuration (${IGNORED.length})</summary>` + IGNORED.map((f, i) => `
       <div class="item" data-ignored="${i}" title="${esc(f.detail)}">
         <div class="t"><i class="dot ${f.severity}"></i><span>${md(f.title)}</span></div>
-        <div class="rule">${esc(f.rule)} · ${esc(f.reason ? `${f.reason} (${ignoredBy(f)})` : ignoredBy(f))}</div>
-      </div>`).join("") + "</details>" : "");
-    const d = $("#issues details.ignored");
+        <div class="rule">${esc(f.rule)} · <span class="mono">${esc(f.id)}</span> · ${esc(f.reason ? `${f.reason} (${ignoredBy(f)})` : ignoredBy(f))}</div>
+      </div>`).join("") + "</details>" : "")
+      + (STALE.length ? `<div class="stale-note" title="${esc(STALE.map((e) => (e.kind === "baseline" ? "baseline " : "[[ignore]] id ") + e.id + (e.rule ? ` (${e.rule} ${e.subject || e.table || ""})` : "")).join("\n"))}">⚠ ${STALE.length} stale ${STALE.length === 1 ? "entry matches" : "entries match"} no finding any more (fixed or changed). Clean up: ${[...new Set(STALE.map((e) => e.kind === "baseline" ? "dbsight baseline --prune" : "remove the ids from [[ignore]]"))].join(" / ")}</div>` : "");
+    const d = $("#issues details.ignored:not(.accepted)");
     if (d) d.addEventListener("toggle", () => { ignoredOpen = d.open; });
+    const a = $("#issues details.accepted");
+    if (a) a.addEventListener("toggle", () => { acceptedOpen = a.open; });
   }
   $("#sev-chips").addEventListener("click", (ev) => {
     const c = ev.target.closest("[data-sev]"); if (!c) return;
@@ -631,8 +667,9 @@ details.ignored .item { opacity: .6; }
       focusTables(ids);
       return;
     }
-    const it = ev.target.closest("[data-finding], [data-ignored]"); if (!it) return;
-    const f = it.dataset.ignored !== undefined ? IGNORED[+it.dataset.ignored] : DATA.findings[+it.dataset.finding];
+    const it = ev.target.closest("[data-finding], [data-ignored], [data-accepted]"); if (!it) return;
+    const f = it.dataset.ignored !== undefined ? IGNORED[+it.dataset.ignored]
+      : it.dataset.accepted !== undefined ? ACCEPTED[+it.dataset.accepted] : DATA.findings[+it.dataset.finding];
     if (!f.table) return;
     document.querySelectorAll("#issues .item").forEach((el) => el.classList.toggle("active", el === it));
     if (f.tables.length <= 1) selectTable(f.table);

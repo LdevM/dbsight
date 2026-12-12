@@ -88,12 +88,33 @@ def test_explicit_and_disabled(isolated_cwd):
     ("ignore = ['wide-table']", r"expected \[\[ignore\]\] tables"),
     ("[diff]\nwith_stats = true", r"\[diff\] with_stats: unknown key \(did you mean with-stats\?\)"),
     ("fail-on = ", r"invalid TOML"),
+    ("[[ignore]]\nid = 'F-mpqt2'", r"#1: missing key: reason"),
+    ("[[ignore]]\nid = 'F-mpqt2'\nreason = ' '", r"#1: missing key: reason"),
+    ("[[ignore]]\nid = 'F-mpqt2'\nrule = 'wide-table'\nreason = 'x'", r"#1 rule: can't go with id/ids"),
+    ("[[ignore]]\nids = ['F-mpqt2']\ntables = ['a']\nreason = 'x'", r"#1 tables: can't go with id/ids"),
+    ("[[ignore]]\nid = 'F-mpqt2'\nids = ['F-7k2mq']\nreason = 'x'", r"#1: use id or ids, not both"),
+    ("[[ignore]]\nid = 'mpqt2'\nreason = 'x'", r"#1 id: \"mpqt2\" is not a finding id"),
+    ("[[ignore]]\nids = ['F-mpqt2', 'F-ilou0']\nreason = 'x'", r"#1 ids: \"F-ilou0\" is not a finding id"),
+    ("[[ignore]]\nids = []\nreason = 'x'", r"#1 ids: is empty"),
+    ("baseline = ''", r"baseline: is empty"),
+    ("baseline = 1", r"baseline: expected a string"),
+    ("fail-on-stale = 'yes'", r"fail-on-stale: expected true or false"),
 ])
 def test_validation_errors(isolated_cwd, text, message):
     path = write(isolated_cwd / "dbsight.toml", text + "\n")
     with pytest.raises(ConfigError, match=message) as exc:
         load_config(path)
     assert str(exc.value).startswith(str(path))
+
+
+def test_ignore_ids_and_baseline_path(isolated_cwd):
+    (isolated_cwd / "sub").mkdir()
+    path = write(isolated_cwd / "sub" / "dbsight.toml", 'baseline = "ci/base.json"\nfail-on-stale = true\n'
+                 '[[ignore]]\nid = "f-MPQT2"\nreason = "kept on purpose"\n')
+    cfg = load_config(path)
+    assert cfg.baseline == isolated_cwd / "sub" / "ci" / "base.json"
+    assert cfg.fail_on_stale is True
+    assert cfg.ignore == [Ignore(reason="kept on purpose", source="dbsight.toml", ids=["F-mpqt2"])]
 
 
 def test_full_config(isolated_cwd):

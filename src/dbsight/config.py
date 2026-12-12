@@ -7,6 +7,7 @@ and ``--no-config`` skips it. Options given on the command line always win.
 from __future__ import annotations
 
 import difflib
+import re
 import sys
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -36,6 +37,8 @@ class Config:
     views: bool | None = None
     stats: bool | None = None
     fail_on: str | None = None
+    fail_on_stale: bool | None = None
+    baseline: Path | None = None  # resolved against the config file's folder
     diff_with_stats: bool | None = None
     # [report]: layout defaults of text and Markdown reports (None = not set)
     group_by: str | None = None
@@ -101,11 +104,12 @@ def resolve_config(path: str | None = None, disabled: bool = False) -> Config:
 # Reading and validating
 # --------------------------------------------------------------------------- #
 
-_TOP = {"schemas", "exclude", "views", "stats", "fail-on", "report", "diff", "context", "thresholds", "ignore"}
+_TOP = {"schemas", "exclude", "views", "stats", "fail-on", "fail-on-stale", "baseline", "report", "diff", "context", "thresholds", "ignore"}
 _REPORT = {"group-by", "top", "explain", "min-severity", "fold"}
 _DIFF = {"with-stats"}
 _CONTEXT = {"depth", "full", "max-tokens"}
-_IGNORE = {"rule", "tables", "reason"}
+_IGNORE = {"rule", "tables", "reason", "id", "ids"}
+ID_PATTERN = re.compile(r"F-[0-9abcdefghjkmnpqrstvwxyz]{5,}")
 _THRESHOLDS = {f.name.replace("_", "-"): f.name for f in fields(Thresholds)}
 _THRESHOLD_MIN = {"min-stats-days": 0}
 
@@ -167,6 +171,13 @@ def _parse(data: dict, path: Path, prefix: str) -> Config:
         cfg.fail_on = typed(data["fail-on"], "str", f"{prefix}fail-on")
         if cfg.fail_on not in SEVERITIES:
             raise fail(f"{prefix}fail-on", f"expected one of {', '.join(SEVERITIES)}, got {_show(cfg.fail_on)}")
+    if "fail-on-stale" in data:
+        cfg.fail_on_stale = typed(data["fail-on-stale"], "bool", f"{prefix}fail-on-stale")
+    if "baseline" in data:
+        value = typed(data["baseline"], "str", f"{prefix}baseline")
+        if not value:
+            raise fail(f"{prefix}baseline", "is empty; leave the key out for no baseline")
+        cfg.baseline = path.parent / value
 
     report = data.get("report", {})
     if not isinstance(report, dict):
@@ -240,8 +251,11 @@ def _parse(data: dict, path: Path, prefix: str) -> Config:
     for n, entry in enumerate(ignores, 1):
         section = f"[[{prefix}ignore]] #{n} "
         unknown(entry, _IGNORE, section)
+        if "id" in entry or "ids" in entry:
+            cfg.ignore.append(_id_ignore(entry, section, source, fail, typed))
+            continue
         if "rule" not in entry:
-            raise fail(section.rstrip(), "missing key: rule")
+            raise fail(section.rstrip(), "missing key: rule (or id)")
         rule = typed(entry["rule"], "str", f"{section}rule")
         if rule != "*" and rule not in RULE_NAMES:
             hint = difflib.get_close_matches(rule, RULE_NAMES, n=1)
@@ -257,6 +271,32 @@ def _parse(data: dict, path: Path, prefix: str) -> Config:
         reason = typed(entry["reason"], "str", f"{section}reason") if "reason" in entry else None
         cfg.ignore.append(Ignore(rule, tables, reason or None, source))
     return cfg
+
+
+def _id_ignore(entry: dict, section: str, source: str, fail, typed) -> Ignore:
+    """``id = "F-mpqt2"`` or ``ids = [...]``: exactly these findings, with a reason."""
+    if "id" in entry and "ids" in entry:
+        raise fail(section.rstrip(), "use id or ids, not both")
+    for k in ("rule", "tables"):
+        if k in entry:
+            raise fail(f"{section}{k}", "can't go with id/ids: an id already names one finding "
+                                        "(use a separate [[ignore]] to hide a rule)")
+    if "id" in entry:
+        ids = [typed(entry["id"], "str", f"{section}id")]
+    else:
+        ids = typed(entry["ids"], "list", f"{section}ids")
+        if not ids:
+            raise fail(f"{section}ids", "is empty")
+    ids = ["F-" + i[2:].lower() if i[:2] in ("F-", "f-") else i for i in ids]
+    for i in ids:
+        if not ID_PATTERN.fullmatch(i):
+            raise fail(f"{section}{'id' if 'id' in entry else 'ids'}",
+                       f'{_show(i)} is not a finding id (they look like "F-mpqt2"; reports and '
+                       "dbsight context print them)")
+    reason = typed(entry["reason"], "str", f"{section}reason") if "reason" in entry else ""
+    if not reason.strip():
+        raise fail(section.rstrip(), "missing key: reason (say why this finding is fine as it is)")
+    return Ignore(reason=reason, source=source, ids=ids)
 
 
 def _show(value: Any) -> str:
@@ -289,6 +329,14 @@ INIT_TEMPLATE = """\
 
 # dbsight report / diff exit with status 1 on a finding at this severity or worse.
 # fail-on = "high"
+
+# Findings accepted as known debt (write it with: dbsight baseline). Reports list them as
+# "accepted" and fail-on only counts the others. The path is relative to this file.
+# baseline = "dbsight-baseline.json"
+
+# dbsight report also exits with status 1 when a baseline entry or an [[ignore]] id no
+# longer matches any finding (fixed or changed), so the files get cleaned up.
+# fail-on-stale = false
 
 [report]
 # Layout of text and Markdown reports (JSON always holds everything).
@@ -327,6 +375,11 @@ INIT_TEMPLATE = """\
 # [[ignore]]
 # rule = "orphan-table"
 # tables = ["legacy_*"]
+#
+# One finding, by the id reports print (a reason is required):
+# [[ignore]]
+# id = "F-mpqt2"                # or ids = ["F-mpqt2", "F-7k2mq"]
+# reason = "kept on purpose: used by the monthly export"
 #
 # Rules: {rules}
 """
