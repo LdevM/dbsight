@@ -344,3 +344,47 @@ def test_live_context(dialect, tmp_path, capsys):
     main(["context", url, "--no-config", "--focus", "orders", "--depth", "1"])
     focused = capsys.readouterr().out
     assert "- users" in focused and "- order_items" in focused and "- audit_log" not in focused
+
+
+@pytest.mark.parametrize("dialect", list(TARGETS))
+def test_live_baseline(dialect, tmp_path, capsys):
+    """A baseline from a real database: same bytes from the live database and from a
+    snapshot, 0 new findings with it, a migration's new problem fails, a fixed one is stale."""
+    url = TARGETS[dialect]
+    if not url:
+        pytest.skip(f"set DBSIGHT_TEST_{dialect.upper()}_URL to run")
+    _load_fixture(url)
+    import json
+
+    from dbsight.cli import main
+
+    live, again, snap_base = tmp_path / "live.json", tmp_path / "again.json", tmp_path / "snap.json"
+    snap = tmp_path / "schema.json"
+    assert main(["baseline", url, "--no-config", "-o", str(live)]) == 0
+    assert main(["baseline", url, "--no-config", "-o", str(again)]) == 0
+    main(["export", url, "--no-config", "-f", "schema", "-o", str(snap)])
+    assert main(["baseline", str(snap), "--no-config", "-o", str(snap_base)]) == 0
+    assert live.read_bytes() == again.read_bytes() == snap_base.read_bytes()
+    assert url.split("://", 1)[1].split("@")[0] not in live.read_text()  # no user:password
+    capsys.readouterr()
+
+    assert main(["report", url, "--no-config", "--baseline", str(live), "--fail-on", "low", "-f", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["findings"] == [] and data["stale"] == []
+    assert len(data["accepted"]) == len(json.loads(live.read_text())["entries"])
+
+    # a migration adds a table without a primary key, and fixes audit_log's missing one
+    pk_fix = {"postgresql": "ALTER TABLE audit_log ADD COLUMN id SERIAL PRIMARY KEY",
+              "mysql": "ALTER TABLE audit_log ADD COLUMN id INT AUTO_INCREMENT PRIMARY KEY"}[dialect]
+    _run(url, ["CREATE TABLE scratch (note VARCHAR(20))", pk_fix])
+    try:
+        assert main(["report", url, "--no-config", "--baseline", str(live), "--fail-on", "high", "-f", "json"]) == 1
+        data = json.loads(capsys.readouterr().out)
+        assert ("no-primary-key", "scratch") in {(f["rule"], f["table"]) for f in data["findings"]}
+        stale = {(e["rule"], e["table"]) for e in data["stale"] if e["checked"]}
+        assert ("no-primary-key", "audit_log") in stale
+        assert main(["baseline", url, "--no-config", "-o", str(live), "--prune"]) == 0
+        entries = {(e["rule"], e["table"]) for e in json.loads(live.read_text())["entries"]}
+        assert ("no-primary-key", "scratch") in entries and ("no-primary-key", "audit_log") not in entries
+    finally:
+        _run(url, ["DROP TABLE scratch"])

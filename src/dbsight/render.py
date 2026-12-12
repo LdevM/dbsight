@@ -13,7 +13,16 @@ from importlib import resources
 from typing import TYPE_CHECKING
 
 from . import REPO_URL, __version__
-from .analysis import RULE_DOCS, SEVERITIES, Finding, IgnoredFinding, Report, rule_docs
+from .analysis import (
+    RULE_DOCS,
+    SEVERITIES,
+    AcceptedFinding,
+    Finding,
+    IgnoredFinding,
+    Report,
+    StaleEntry,
+    rule_docs,
+)
 from .diff import VIEW_OBJECTS, _ws, definition_diff
 from .present import (
     ALL,
@@ -68,6 +77,7 @@ def html_payload(report: Report) -> dict:
             "repo": REPO_URL,
             "notes": report.schema.notes,
             "config": report.config,
+            "baseline": report.baseline,
         },
         "summary": report.summary(),
         "tables": tables,
@@ -75,7 +85,9 @@ def html_payload(report: Report) -> dict:
         "edges": [asdict(e) for e in report.edges],
         "findings": [asdict(f) for f in report.findings],
         "ignored": [i.to_dict() for i in report.ignored],
-        "rules": rule_docs(report.findings + [i.finding for i in report.ignored]),
+        "accepted": [a.to_dict() for a in report.accepted],
+        "stale": [e.to_dict() for e in report.stale if e.checked],
+        "rules": rule_docs(report.all_findings),
     }
 
 
@@ -246,10 +258,12 @@ def to_markdown(report: Report, opts: ReportOptions | None = None) -> str:
                 for r in dict.fromkeys(f.rule for f in shown) if r in RULE_DOCS]
         out.append("")
     if not report.findings:
-        out += ["No issues found. ✨", ""]
+        out += ["No new findings. ✨" if report.accepted else "No issues found. ✨", ""]
     elif not shown:
         out += [f"No findings at or above {opts.min_severity}.", ""]
+    out += _md_accepted(report.accepted, report.baseline)
     out += _md_ignored(report.ignored, report.config)
+    out += _md_stale(report.stale)
     return "\n".join(out).rstrip("\n") + "\n"
 
 
@@ -257,7 +271,8 @@ _TOP_NOTE = "suggested: worst first, then the biggest tables; fixes that drop so
 
 
 def _md_id(f: Finding) -> str:
-    return f" · {f.id}" if f.id else ""
+    return (f" · {f.id}" if f.id else "") + (f" · ⬆️ was {f.baseline_severity} in the baseline"
+                                              if f.baseline_severity else "")
 
 
 def _md_items(fs: list[Finding], icon: bool) -> list[str]:
@@ -342,6 +357,80 @@ def _text_ignored(ignored: list[IgnoredFinding], config: str | None, st, verbose
     return lines + [""]
 
 
+def _counts_of(fs: list[Finding]) -> str:
+    counts: dict[str, int] = {}
+    for f in fs:
+        counts[f.rule] = counts.get(f.rule, 0) + 1
+    return ", ".join(f"{n} {rule}" for rule, n in sorted(counts.items(), key=lambda x: (-x[1], x[0])))
+
+
+def _md_accepted(accepted: list[AcceptedFinding], baseline: str | None, title: str = "Accepted") -> list[str]:
+    if not accepted:
+        return []
+    fs = [a.finding for a in accepted]
+    out = [f"<details><summary>📌 {title} ({len(accepted)}): known debt in {_html_escape(baseline or 'the baseline')}, "
+           f"{_counts_of(fs)}</summary>", ""]
+    out += [f"- {_ICON[a.finding.severity]} {a.finding.title} · `{a.finding.rule}`{_md_id(a.finding)}"
+            + (f" · {a.reason}" if a.reason else "") for a in accepted]
+    return out + ["", "</details>", ""]
+
+
+def _text_accepted(accepted: list[AcceptedFinding], baseline: str | None, st, verbose: bool,
+                   indent: str = "  ", what: str = "findings") -> list[str]:
+    if not accepted:
+        return []
+    noun = what if len(accepted) != 1 else what.removesuffix("s")
+    lines = [indent + st(f"Accepted: {len(accepted)} {noun} as known debt in {baseline or 'the baseline'} "
+                         f"({_counts_of([a.finding for a in accepted])})", "34")]
+    if verbose:
+        for a in accepted:
+            lines.append(f"{indent}  {st('-', '34')} {_tick(a.finding.title, st)}  {st(a.finding.rule, '2')}"
+                         f"{_text_id(a.finding, st)}" + (f"  {st(a.reason, '2')}" if a.reason else ""))
+    return lines + [""]
+
+
+_STALE_TIP = {"baseline": "dbsight baseline --prune", "ignore": "remove the id from [[ignore]]"}
+
+
+def _stale_line(e: StaleEntry, code=lambda x: x) -> str:
+    where = "baseline" if e.kind == "baseline" else "[[ignore]] id"
+    out = f"{where} {code(e.id or e.what)}" + (f" ({e.what})" if e.id and e.what else "")
+    return out + (f" ({e.reason})" if e.reason and e.kind == "ignore" else "")
+
+
+def _text_stale(stale: list[StaleEntry], st, indent: str = "  ") -> list[str]:
+    checked = [e for e in stale if e.checked]
+    unsure = [e for e in stale if not e.checked]
+    lines = []
+    if checked:
+        lines.append(indent + st(f"Stale: {len(checked)} {'entry matches' if len(checked) == 1 else 'entries match'} "
+                                 "no finding any more (fixed, or the table or columns changed)", "33"))
+        lines += [f"{indent}  {st('-', '33')} {_stale_line(e)}" for e in checked]
+        tips = " / ".join(dict.fromkeys(_STALE_TIP[e.kind] for e in checked))
+        lines.append(indent + "  " + st(f"clean up: {tips}", "2"))
+    if unsure:
+        whys = "; ".join(sorted({e.why for e in unsure}))
+        lines.append(indent + st(f"Not checked: {len(unsure)} baseline/ignore "
+                                 f"{'entry' if len(unsure) == 1 else 'entries'} ({whys})", "2"))
+    return lines + ([""] if lines else [])
+
+
+def _md_stale(stale: list[StaleEntry]) -> list[str]:
+    checked = [e for e in stale if e.checked]
+    unsure = [e for e in stale if not e.checked]
+    out = []
+    if checked:
+        tips = " / ".join(f"<code>{_html_escape(t)}</code>" for t in dict.fromkeys(_STALE_TIP[e.kind] for e in checked))
+        out += [f"<details><summary>🧹 Stale ({len(checked)}): no finding matches them any more, "
+                f"clean up with {tips}</summary>", ""]
+        out += [f"- {_stale_line(e, lambda x: f'`{x}`')}" for e in checked]
+        out += ["", "</details>", ""]
+    if unsure:
+        whys = "; ".join(sorted({e.why for e in unsure}))
+        out += [f"> Not checked: {len(unsure)} baseline/ignore {'entry' if len(unsure) == 1 else 'entries'} ({whys}).", ""]
+    return out
+
+
 def _views_count(s: dict) -> str:
     """" · 3 views · 1 materialized view", or nothing when the schema has no views."""
     if "views" not in s:
@@ -381,8 +470,8 @@ def to_text(report: Report, color: bool = False, verbose: bool = False,
         "",
     ]
     if not report.findings:
-        lines += [st("  No issues found. ✨", "32"), ""]
-        lines += _text_ignored(report.ignored, report.config, st, verbose)
+        lines += [st("  No new findings. ✨" if report.accepted else "  No issues found. ✨", "32"), ""]
+        lines += _text_footer(report, st, verbose)
         return "\n".join(lines).rstrip("\n") + "\n"
 
     tally = "  ".join(st(f"{s['findings'][sev]} {sev}", _SEV_COLOR[sev]) for sev in SEVERITIES)
@@ -400,8 +489,13 @@ def to_text(report: Report, color: bool = False, verbose: bool = False,
     if not shown:
         lines += [f"  No findings at or above {opts.min_severity}.", ""]
     lines += _text_groups(shown, opts, st, "  ")
-    lines += _text_ignored(report.ignored, report.config, st, verbose)
+    lines += _text_footer(report, st, verbose)
     return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _text_footer(report: Report, st, verbose: bool) -> list[str]:
+    return (_text_accepted(report.accepted, report.baseline, st, verbose)
+            + _text_ignored(report.ignored, report.config, st, verbose) + _text_stale(report.stale, st))
 
 
 _WIDTH = 100
@@ -423,7 +517,8 @@ def _pack(labels: list[str], indent: str) -> list[str]:
 
 
 def _text_id(f: Finding, st) -> str:
-    return "  " + st(f.id, "2") if f.id else ""
+    return ("  " + st(f.id, "2") if f.id else "") + (
+        "  " + st(f"(was {f.baseline_severity} in the baseline)", "33") if f.baseline_severity else "")
 
 
 def _text_item(f: Finding, st) -> str:
@@ -592,6 +687,7 @@ def to_diff_text(d: SchemaDiff, color: bool = False, verbose: bool = False,
     if d.resolved_findings:
         lines.append(f"  {st('Resolved findings', '32;1')} ({len(d.resolved_findings)}):")
         lines += _text_groups(d.resolved_findings, replace(opts, explain=()), st, "    ")
+    lines += _text_accepted(d.accepted_findings, d.baseline, st, verbose, what="new findings")
     lines += _text_ignored(d.ignored_findings, d.config, st, verbose, what="new findings")
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -656,6 +752,7 @@ def to_diff_markdown(d: SchemaDiff, opts: ReportOptions | None = None) -> str:
                 else:
                     out.append(f"- ✅ {f.title} · `{f.rule}`{_md_id(f)}")
         out.append("")
+    out += _md_accepted(d.accepted_findings, d.baseline, "Accepted new findings")
     out += _md_ignored(d.ignored_findings, d.config, "Ignored new findings")
     return "\n".join(out).rstrip("\n") + "\n"
 

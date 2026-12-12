@@ -50,6 +50,25 @@ All notable changes to this project are documented here. The format follows
   JSON findings and ignored findings.
 - JSON reports have `not_checked`: the rules that couldn't run on this schema and why (no usage statistics,
   statistics younger than `min-stats-days`, views not read, no row counts).
+- `[[ignore]]` entries can name findings by id: `id = "F-mpqt2"` or `ids = [...]`, with a required `reason`
+  (and no `rule`/`tables`). Only that finding is hidden, a new problem on the same table still shows up. An id may
+  be the short form of an id that grew longer after a clash; an id that now matches two findings is an error.
+- `dbsight baseline [URL]`: writes every current finding to `dbsight-baseline.json` (`-o FILE`, or `baseline` in
+  the config) to commit. One entry per finding (id, rule, severity, table, subject, optional hand-written
+  `reason`), sorted, without statistics or dates: the same file from two runs and from a snapshot or the live
+  database. Running it again adds new findings and keeps reasons; `--prune` removes stale entries.
+- `--baseline FILE` / `--no-baseline` for `report`, `diff`, `context`, `html` and `export`, and `baseline = "..."`
+  in `dbsight.toml` (relative to the file). Findings in the baseline are matched by rule, table and subject (not
+  by id alone) and listed as accepted known debt: `Accepted: N findings …` in text, a folded section in Markdown,
+  `accepted` in JSON, an "Accepted" group in the HTML, a line with ids and reasons in `dbsight context`.
+  `--fail-on` doesn't count them; a finding that got more severe than its entry counts again, marked
+  `was low in the baseline`. `dbsight diff` lists new findings the baseline accepts as accepted, not new.
+- Stale entries: baseline entries and `[[ignore]]` ids that no longer match any finding are reported (text,
+  Markdown, JSON `stale`, HTML, a warning on stderr for `html`, `context` and `export`). Entries a run can't
+  check (rule not run or without statistics, table excluded with `-x`, schema not read) are never called stale.
+  `report --fail-on-stale` / `fail-on-stale = true` exits with 1 when there are stale entries.
+- HTML: finding ids in the details, a **Copy [[ignore]]** button on each finding, and accepted and ignored
+  findings listed greyed in the table's details.
 
 ## [0.2.0] - 2026-12-11
 
