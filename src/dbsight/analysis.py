@@ -34,6 +34,7 @@ class Thresholds:
     hub_min_degree: int = 8  # hub-table: at least this many relationships
     min_stats_days: int = 7  # usage counters younger than this say too little to call anything unused
     small_table_rows: int = 1000  # fk-without-index drops to low below this many rows
+    tiny_table_rows: int = 50  # unused-index stays quiet below this many rows: a scan is cheaper
     isolated_cluster_min_tables: int = 2  # isolated-cluster: islands at least this big
 
 
@@ -800,6 +801,8 @@ def rule_unused_index(ctx: Context) -> Iterable[Finding]:
     for t in ctx.schema.tables:
         if not t.reads:
             continue
+        if t.row_count is not None and t.row_count < ctx.thresholds.tiny_table_rows:
+            continue  # too few rows for the planner to ever pick an index
         redundant = {name for name, *_ in _redundant_indexes(t)}
         for ix in t.indexes:
             if ix.scans != 0 or ix.unique or not ix.name or ix.name in redundant:

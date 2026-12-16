@@ -513,3 +513,15 @@ def test_missing_size_sources_are_explained():
     quiet = Schema(tables=[tbl("t")])
     _mysql_index_sizes(_FailingConn("Table 'mysql.innodb_index_stats' doesn't exist"), quiet, None, text)
     assert quiet.notes == []  # not a permission problem: nothing the user can grant
+
+
+def test_unused_index_skips_tiny_tables_where_a_sequential_scan_is_cheaper():
+    # Postgres reads twelve rows faster than it uses any index, so "never scanned" says
+    # nothing about whether the index will be useful once the table grows (#26).
+    tiny = _used(tbl("lookups", cols=("id", "code"), rows=12,
+                     indexes=[Index("ix_lookups_code", ["code"], scans=0)]), reads=900)
+    assert not _findings(Schema(tables=[tiny], dialect="postgresql", stats_days=40), "unused-index")
+
+    grown = _used(tbl("lookups", cols=("id", "code"), rows=50_000,
+                      indexes=[Index("ix_lookups_code", ["code"], scans=0)]), reads=900)
+    assert _findings(Schema(tables=[grown], dialect="postgresql", stats_days=40), "unused-index")
