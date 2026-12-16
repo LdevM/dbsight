@@ -102,8 +102,21 @@ def test_materialized_view_indexes_are_never_unused_index():
 
 
 def found_matview_without_unique_index(*views):
-    r = analyze(schema([tbl("users")], views))
+    # two days of statistics: too recent to call anything unread, so the rule always applies
+    r = analyze(schema([tbl("users")], views, stats_days=2))
     return [f for f in r.findings if f.rule == "matview-without-unique-index"]
+
+
+def test_matview_without_unique_index_skips_a_view_nobody_reads():
+    def found(*views, days=30):
+        r = analyze(schema([tbl("users")], views, stats_days=days))
+        return [f.table for f in r.findings if f.rule == "matview-without-unique-index"]
+
+    assert found(mat()) == []  # unread: unread-materialized-view already says DROP
+    assert found(mat(reads=5)) == ["mv"]
+    assert found(mat(), view("on_top", ["mv"])) == ["mv"]  # another view reads it
+    assert found(mat(reads=None)) == ["mv"]  # no usage statistics to judge
+    assert found(mat(), days=2) == ["mv"]  # statistics too recent to judge
 
 
 def test_matview_without_unique_index():
