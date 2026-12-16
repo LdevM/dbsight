@@ -50,6 +50,17 @@ Every finding comes with an explanation and, when possible, the SQL to fix it.
 - 🔒 **Read-only, enforced**: reads catalog metadata only, in read-only transactions. Your data is never read (except the optional row count on SQLite) and never leaves your machine.
 - 🗄️ **Any database SQLAlchemy supports**: tested in CI on PostgreSQL, MySQL and SQLite; SQL Server, Oracle, MariaDB and others should work through their SQLAlchemy dialects (reports welcome!).
 
+## Docker
+
+No local Python needed:
+
+```bash
+docker build -t dbsight .
+docker run --rm -v "$PWD:/out" dbsight html "$DATABASE_URL" -o /out/dbsight.html
+```
+
+The image is built from `python:3.13-slim` with the `all` extra, so PostgreSQL and MySQL work out of the box. SQL Server is left out on purpose: `pyodbc` needs the Microsoft ODBC libraries, which would add about 200 MB.
+
 ## Quick start
 
 Just looking? Open the **[live demo](https://ldevm.github.io/dbsight/)**: the page `dbsight demo` generates, in your browser, nothing to install.
