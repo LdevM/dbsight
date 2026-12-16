@@ -51,6 +51,19 @@ Cada achado vem com uma explicação e, quando possível, o SQL para corrigir.
 - 🔒 **Somente leitura, garantido**: lê apenas os metadados do catálogo, em transações somente leitura. Seus dados nunca são lidos (exceto a contagem de linhas opcional no SQLite) e nunca saem da sua máquina.
 - 🗄️ **Qualquer banco suportado pelo SQLAlchemy**: testado no CI com PostgreSQL, MySQL e SQLite; SQL Server, Oracle, MariaDB e outros devem funcionar pelos seus dialetos do SQLAlchemy (relatos são bem-vindos!).
 
+## Docker
+
+Sem Python instalado na máquina:
+
+```bash
+docker build -t dbsight .
+docker run --rm -v "$PWD:/out" dbsight html "$DATABASE_URL" -o /out/dbsight.html
+```
+
+A imagem usa `python:3.13-slim` com o extra `all`, então PostgreSQL e MySQL funcionam de imediato. SQL Server fica de fora de propósito: o `pyodbc` precisa das bibliotecas ODBC da Microsoft e isso acrescenta uns 200 MB.
+
+O `Dockerfile` está em [PR #42](https://github.com/LdevM/dbsight/pull/42); esta seção entra junto com ele.
+
 ## Começo rápido
 
 Só quer dar uma olhada? Abra a **[demo online](https://ldevm.github.io/dbsight/)**: a página que o `dbsight demo` gera, direto no navegador, sem instalar nada.
