@@ -385,7 +385,7 @@ company allows (some assistants keep conversations for training unless you opt o
 |---|---|---|---|
 | `no-primary-key` | 🔴 high | Table without a primary key. Duplicates, unreliable updates, breaks logical replication and ORMs. | `ADD PRIMARY KEY` (a unique NOT NULL column set or a NOT NULL `id` when one fits, otherwise a new surrogate `id`) |
 | `orphan-table` | 🔴 high → 🟡 low | No foreign key in or out, and no view reads it. **High** if also empty (probably dead), **medium** if it has data or is empty but busy (on PostgreSQL dbsight reads `pg_stat_user_tables`, so a queue table isn't called dead), **low** if its columns suggest relations (see `inferred-relation`). | `DROP TABLE` (empty and unused ones), after checking |
-| `fk-without-index` | 🟠 medium (🟡 low under 1,000 rows) | FK columns not covered by an index: slow joins, full scans on every `DELETE` of the parent. Partial indexes only count when they just exclude `NULL`s. | `CREATE INDEX` |
+| `fk-without-index` | 🟠 medium (🟡 low under 1,000 rows) | FK columns not covered by an index: slow joins, full scans on every `DELETE` of the parent. Partial indexes only count when they just exclude `NULL`s; one that skips other rows (soft deletes) is named, and replaced by the fix if it was never used. | `CREATE INDEX` |
 | `inferred-relation` | 🟠 medium | `user_id` points at `users` by name, but there's no constraint. Orphaned rows accumulate silently. | `ADD CONSTRAINT ... FOREIGN KEY` |
 | `fk-type-mismatch` | 🟠 medium | Both sides of a relation have different types (`INTEGER` → `BIGINT`, `VARCHAR` → `BIGINT`). Implicit casts, index not used, overflows. | `ALTER COLUMN ... TYPE` |
 | `redundant-index` | 🟡 low | Index duplicated or a left prefix of another. Costs disk and slows writes for nothing. Partial, expression, `INCLUDE` and non-btree (GIN, GiST...) indexes are compared carefully, so they don't produce false alarms. Says how much space dropping it frees. | `DROP INDEX` |
@@ -579,9 +579,8 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
   `dbsight baseline` to accept the current findings as known debt, so `--fail-on` only counts new ones; stale
   entries are reported (`--fail-on-stale`, `dbsight baseline --prune`)
 - [ ] **Sharper rules** (from comparing dbsight with a raw-SQL audit of a production database): quieter
-  `fk-without-index` (parent size and activity, audit columns like `*_by`), one fix instead of two
-  contradictory ones when an unused partial index leads with the FK columns, a runnable `no-primary-key` fix, and a
-  milder `orphan-table` for isolated tables in active use
+  `fk-without-index` (parent size and activity, audit columns like `*_by`) and a milder `orphan-table`
+  for isolated tables in active use
 - [x] **Read-only enforced**: every transaction `READ ONLY` on PostgreSQL (connection poolers drop
   `default_transaction_read_only`), a `READ ONLY` session on MySQL/MariaDB, `PRAGMA query_only` on SQLite; dbsight
   stops if it can't confirm it
