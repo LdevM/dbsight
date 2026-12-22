@@ -612,6 +612,8 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
   grafo, e sugestões de índice para filtros e ordenações que não são chaves estrangeiras
 - [ ] **Desempenho de RLS e Realtime no Supabase**: políticas que chamam `auth.uid()` ou uma função a cada
   linha, funções de política que varrem outras tabelas, tabelas publicadas no Realtime com `REPLICA IDENTITY FULL`
+- [ ] **Simular uma migration** (`dbsight simulate migration.sql`): aplicar numa cópia descartável do banco, só com a
+  estrutura, nunca no banco real, e mostrar o que muda no grafo e quais achados ela cria ou resolve, antes de rodar
 - [ ] **Servidor MCP**: deixar agentes de IA consultarem diretamente o schema, os achados e as dependências das views
 
 ## Uso de IA
