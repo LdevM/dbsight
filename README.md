@@ -600,6 +600,8 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
   graph, and index suggestions for filters and sorts that aren't foreign keys
 - [ ] **Supabase RLS and Realtime performance**: policies that call `auth.uid()` or a function once per row,
   policy functions that scan other tables, tables published to Realtime with `REPLICA IDENTITY FULL`
+- [ ] **Simulate a migration** (`dbsight simulate migration.sql`): apply it to a throwaway, schema-only copy of the
+  database, never the real one, and show what changes in the graph plus the findings it adds or fixes, before you run it
 - [ ] **MCP server**: let AI agents query the schema, findings and view dependencies directly
 
 ## AI usage
