@@ -393,7 +393,7 @@ O texto gerado é em inglês, porque é lido pelo assistente, não por pessoas.
 |---|---|---|---|
 | `no-primary-key` | 🔴 alta | Tabela sem chave primária. Duplicatas, updates não confiáveis, quebra replicação lógica e ORMs. | `ADD PRIMARY KEY` (um conjunto único NOT NULL ou um `id` NOT NULL quando serve, senão uma nova coluna `id` substituta) |
 | `orphan-table` | 🔴 alta → 🟡 baixa | Nenhuma FK entrando ou saindo, e nenhuma view a lê. **Alta** se também está vazia (provavelmente morta), **média** se tem dados ou está vazia mas em uso (no PostgreSQL o dbsight lê `pg_stat_user_tables`, então uma tabela de fila não é chamada de morta), **baixa** se as colunas sugerem relações (veja `inferred-relation`). | `DROP TABLE` (vazias e sem uso), depois de conferir |
-| `fk-without-index` | 🟠 média (🟡 baixa abaixo de 1.000 linhas) | Colunas da FK sem índice: JOIN lento e varredura completa a cada `DELETE` na tabela pai. Índices parciais só contam quando apenas excluem `NULL`. | `CREATE INDEX` |
+| `fk-without-index` | 🟠 média (🟡 baixa abaixo de 1.000 linhas) | Colunas da FK sem índice: JOIN lento e varredura completa a cada `DELETE` na tabela pai. Índices parciais só contam quando apenas excluem `NULL`; um que pula outras linhas (soft delete) é citado, e a correção o substitui se nunca foi usado. | `CREATE INDEX` |
 | `inferred-relation` | 🟠 média | `user_id` aponta para `users` pelo nome, mas não existe constraint. Registros órfãos se acumulam em silêncio. | `ADD CONSTRAINT ... FOREIGN KEY` |
 | `fk-type-mismatch` | 🟠 média | Os dois lados da relação têm tipos diferentes (`INTEGER` → `BIGINT`, `VARCHAR` → `BIGINT`). Cast implícito, índice não usado, overflow. | `ALTER COLUMN ... TYPE` |
 | `redundant-index` | 🟡 baixa | Índice duplicado ou prefixo à esquerda de outro. Gasta disco e deixa a escrita mais lenta à toa. Índices parciais, de expressão, com `INCLUDE` e não-btree (GIN, GiST...) são comparados com cuidado, para não gerar alarme falso. Diz quanto espaço removê-lo libera. | `DROP INDEX` |
@@ -590,9 +590,8 @@ Ideias onde ajuda é muito bem-vinda, veja o [CONTRIBUTING.md](https://github.co
   `dbsight baseline` para aceitar os achados atuais como dívida conhecida, assim o `--fail-on` só conta os novos;
   entradas obsoletas são avisadas (`--fail-on-stale`, `dbsight baseline --prune`)
 - [ ] **Regras mais precisas** (da comparação do dbsight com uma auditoria em SQL puro de um banco de
-  produção): `fk-without-index` menos ruidoso (tamanho e atividade da tabela pai, colunas de auditoria como `*_by`),
-  uma correção em vez de duas contraditórias quando um índice parcial não usado começa pelas colunas da FK, uma
-  correção de `no-primary-key` que roda de verdade, e um `orphan-table` mais brando para tabelas isoladas em uso ativo
+  produção): `fk-without-index` menos ruidoso (tamanho e atividade da tabela pai, colunas de auditoria como `*_by`)
+  e um `orphan-table` mais brando para tabelas isoladas em uso ativo
 - [x] **Somente leitura garantido**: toda transação `READ ONLY` no PostgreSQL (os poolers de conexão descartam
   `default_transaction_read_only`), sessão `READ ONLY` no MySQL/MariaDB, `PRAGMA query_only` no SQLite; o dbsight
   para se não consegue confirmar
