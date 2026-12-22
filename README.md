@@ -50,6 +50,19 @@ Every finding comes with an explanation and, when possible, the SQL to fix it.
 - 🔒 **Read-only, enforced**: reads catalog metadata only, in read-only transactions. Your data is never read (except the optional row count on SQLite) and never leaves your machine.
 - 🗄️ **Any database SQLAlchemy supports**: tested in CI on PostgreSQL, MySQL and SQLite; SQL Server, Oracle, MariaDB and others should work through their SQLAlchemy dialects (reports welcome!).
 
+## Docker
+
+No local Python needed:
+
+```bash
+docker build -t dbsight https://github.com/LdevM/dbsight.git
+docker run --rm -v "$PWD:/out" dbsight html "$DATABASE_URL" -o /out/dbsight.html
+```
+
+The image is built from `python:3.13-slim` with the `all` extra, so PostgreSQL and MySQL work out of the box. SQL Server is left out on purpose: `pyodbc` needs the Microsoft ODBC libraries, which would add about 200 MB.
+
+On Linux with Docker, add `--user "$(id -u):$(id -g)"` to `docker run`, or the report will be owned by root. Inside the container, `localhost` is the container itself: for a database on your machine, use `--network host` on Linux or the host `host.docker.internal` on Docker Desktop.
+
 ## Quick start
 
 Just looking? Open the **[live demo](https://ldevm.github.io/dbsight/)**: the page `dbsight demo` generates, in your browser, nothing to install.
@@ -572,7 +585,7 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
 - [x] **Read-only enforced**: every transaction `READ ONLY` on PostgreSQL (connection poolers drop
   `default_transaction_read_only`), a `READ ONLY` session on MySQL/MariaDB, `PRAGMA query_only` on SQLite; dbsight
   stops if it can't confirm it
-- [ ] Docker image
+- [ ] **Docker image** published on every release (the `Dockerfile` is ready)
 - [ ] **Supabase**: connect with the project's connection string (direct or pooler), handle its built-in
   schemas (`auth`, `storage`, `realtime`...), show Row Level Security policies in table details and infer
   `user_id` / `*_by` links to `auth.users` or `profiles`
@@ -611,7 +624,7 @@ adding a rule takes one function and one test.
 Thanks to everyone who has contributed to dbsight:
 
 - [@flaviomartil](https://github.com/flaviomartil): when tables and indexes were last used, on PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16)); the `matview-without-unique-index` rule ([#15](https://github.com/LdevM/dbsight/pull/15)); runnable `no-primary-key` fixes ([#35](https://github.com/LdevM/dbsight/pull/35))
-- [@Beehtrix](https://github.com/Beehtrix): no `matview-without-unique-index` on views nobody reads ([#40](https://github.com/LdevM/dbsight/pull/40)); no `unused-index` on tiny tables ([#41](https://github.com/LdevM/dbsight/pull/41))
+- [@Beehtrix](https://github.com/Beehtrix): no `matview-without-unique-index` on views nobody reads ([#40](https://github.com/LdevM/dbsight/pull/40)); no `unused-index` on tiny tables ([#41](https://github.com/LdevM/dbsight/pull/41)); the `Dockerfile` ([#42](https://github.com/LdevM/dbsight/pull/42), [#43](https://github.com/LdevM/dbsight/pull/43))
 
 ## License
 

@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `Dockerfile` with the PostgreSQL and MySQL drivers, to run dbsight without a local Python (#12).
+  Thanks @Beehtrix (#42, #43).
+
 ### Changed
 
 - `matview-without-unique-index` skips materialized views that nobody reads: `unread-materialized-view` already
