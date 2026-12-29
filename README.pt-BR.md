@@ -124,7 +124,7 @@ Opções comuns a `html`, `report`, `export` e `context` (`diff` também aceita 
 | Opção | Descrição |
 |---|---|
 | `-s, --schema NOME` | Schema(s) a ler. Pode repetir. Padrão: o schema padrão da conexão (ex.: `public`). |
-| `-x, --exclude GLOB` | Ignora tabelas e views pelo nome, ex.: `-x 'django_*' -x 'tmp_*'`. Pode repetir. |
+| `-x, --exclude GLOB` | Ignora tabelas e views pelo nome em bancos de dados e snapshots JSON, ex.: `-x 'django_*' -x 'tmp_*'`. Pode repetir. |
 | `--ignore REGRA` | Não reporta uma regra, ex.: `--ignore hub-table`. Pode repetir. |
 | `--no-stats` | Não coleta a contagem de linhas, os contadores de uso nem o tamanho em disco. |
 | `--baseline ARQUIVO` | Achados aceitos como dívida conhecida (gravados pelo `dbsight baseline`): listados como aceitos, não contados. `--no-baseline` ignora o que está na configuração. |
