@@ -71,7 +71,7 @@ def _read_schema(source: str | None, args) -> Schema:
         data = json.loads(path.read_text(encoding="utf-8"))
         if data.get("format") in ("dbsight-report", "dbgraph-report"):  # dbgraph = pre-rename name
             data = data["schema"]
-        return Schema.from_dict(data)
+        return exclude_tables(Schema.from_dict(data), args.exclude or [])
     if "://" not in source:
         if not path.exists():
             raise SystemExit(f"error: '{source}' is neither a database URL nor an existing file")
@@ -312,9 +312,8 @@ def _label(source: str | None, schema: Schema) -> str:
 
 def cmd_diff(args) -> int:
     args.no_stats = not args.with_stats
-    exclude = args.exclude or []
-    old = exclude_tables(load_schema(args.old, args), exclude)
-    new = exclude_tables(load_schema(args.new, args), exclude)
+    old = load_schema(args.old, args)
+    new = load_schema(args.new, args)
     try:
         result = diff(old, new, ignore=args.ignores, with_stats=args.with_stats, thresholds=args.cfg.thresholds,
                       config=_shown_path(args.cfg.path) if args.cfg.path else None, baseline=_baseline(args),
@@ -343,7 +342,7 @@ def _source(source: str | None) -> str:
 
 def cmd_context(args) -> int:
     cfg: Config = args.cfg
-    schema = exclude_tables(load_schema(args.url, args), args.exclude or [])
+    schema = load_schema(args.url, args)
     report = _analyze(schema, args)
     focus = tuple(args.focus or ())
     missing = unmatched_focus(report, focus)
@@ -379,7 +378,7 @@ def cmd_baseline(args) -> int:
             old = load_baseline(out, shown)
         except BaselineError as exc:
             raise SystemExit(f"error: {exc}") from None
-    schema = exclude_tables(load_schema(args.url, args), args.exclude or [])
+    schema = load_schema(args.url, args)
     report = _analyze(schema, args, baseline=old or Baseline([], shown), warn=False)
     current = report.findings + [a.finding for a in report.accepted]
     matched, _ = (old or Baseline()).match(current)
