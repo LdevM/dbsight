@@ -825,8 +825,10 @@ def rule_unused_index(ctx: Context) -> Iterable[Finding]:
                 f"has to maintain it{rows}. Before dropping it, check read replicas (their "
                 "usage isn't counted here) and rare jobs such as month-end reports."
                 + _frees(t, ix.name),
-                "-- after checking replicas and rare jobs:\n"
-                + _drop_index_sql(ctx, t, ix.name, concurrently=True),
+                None if t.partitioned else (
+                    "-- after checking replicas and rare jobs:\n"
+                    + _drop_index_sql(ctx, t, ix.name, concurrently=True)
+                ),
                 [t.id],
                 subject=f"{t.id}.{ix.name}",
                 facts=f"on `{t.id}` ({', '.join(ix.columns)}), table read {t.reads:,} times"

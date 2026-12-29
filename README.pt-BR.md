@@ -407,6 +407,10 @@ O texto gerado é em inglês, porque é lido pelo assistente, não por pessoas.
 | `hub-table` | 🔵 info | Tabela com 8+ relações. A performance e os locks dela afetam tudo. | — |
 | `empty-table` | 🔵 info | Tabela conectada mas sem nenhuma linha. | — |
 
+No PostgreSQL, `unread-table` conta as leituras de todas as partições. A regra `unused-index` soma
+as varreduras dos índices vinculados e só aponta o índice pai. Ela omite a sugestão de SQL porque
+o PostgreSQL não permite `DROP INDEX CONCURRENTLY` em índices particionados.
+
 As regras de tabela (chave primária, índice de FK, índice sem uso...) nunca se aplicam a views: elas não
 têm chaves próprias, e o índice único de uma materialized view pode existir só para permitir
 `REFRESH MATERIALIZED VIEW CONCURRENTLY`.
@@ -562,7 +566,7 @@ Como a comparação funciona:
 
 ## Limitações
 
-- Triggers, funções e partições ainda não são analisadas. As dependências de views não são lidas no
+- Triggers, funções e limites das partições ainda não são analisados. As dependências de views não são lidas no
   MariaDB, no MySQL antes do 8.0.13, no SQL Server nem no Oracle: nesses bancos as views aparecem sem
   ligações (e o dbsight mostra um aviso).
 - Relações inferidas são uma heurística baseada em nomes (`<nome>_id` / `<nome>Id` → `<nome>`, `<nome>s`, `<nome>es`, `<nome>ies`).

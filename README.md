@@ -399,6 +399,10 @@ company allows (some assistants keep conversations for training unless you opt o
 | `hub-table` | 🔵 info | Table with 8+ relations. Its performance and locks affect everything. | — |
 | `empty-table` | 🔵 info | Connected table with no rows. | — |
 
+On PostgreSQL, `unread-table` counts reads across all partitions. `unused-index` adds up scans
+of attached indexes and reports only the parent index. It omits the SQL suggestion because
+PostgreSQL doesn't support `DROP INDEX CONCURRENTLY` on partitioned indexes.
+
 Views are never checked by table rules (primary keys, foreign key indexes, unused indexes...): they
 have no keys of their own, and a materialized view's unique index may exist only to allow
 `REFRESH MATERIALIZED VIEW CONCURRENTLY`.
@@ -552,7 +556,7 @@ How the comparison works:
 
 ## Limitations
 
-- Triggers, functions and partitions aren't analyzed (yet). View dependencies aren't read on MariaDB,
+- Triggers, functions and partition bounds aren't analyzed (yet). View dependencies aren't read on MariaDB,
   MySQL before 8.0.13, SQL Server or Oracle: there, views show up without links (and dbsight prints a note).
 - Inferred relations are a heuristic based on naming (`<name>_id` / `<name>Id` → `<name>`, `<name>s`, `<name>es`, `<name>ies`).
   They can miss or (rarely) misfire; that's why they're shown separately.

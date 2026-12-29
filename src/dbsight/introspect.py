@@ -561,65 +561,65 @@ def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
     nsps = sorted({t.schema or default_schema for t in [*schema.tables, *matviews]})
     # last_*_scan columns only exist on PostgreSQL 16+: older servers select NULL.
     has_scan_times = (conn.dialect.server_version_info or (0,)) >= (16,)
-    last_read = "GREATEST(s.last_seq_scan, s.last_idx_scan)" if has_scan_times else "NULL"
+    last_read = "MAX(GREATEST(s.last_seq_scan, s.last_idx_scan))" if has_scan_times else "NULL"
     # reltuples is -1 until the table is first analyzed. n_live_tup is only a
     # fallback when positive: it reads 0 after a statistics reset even for
     # populated tables, and "0 rows" would wrongly suggest a dead table.
-    # A partitioned table has no storage of its own: its size is its partitions'.
+    # Only leaves store data and record scans. For ordinary relations use their own OID.
     rows = conn.execute(
         text(
-            "SELECT n.nspname, c.relname, "
-            "COALESCE(NULLIF(c.reltuples, -1)::bigint, NULLIF(s.n_live_tup, 0)), "
-            "COALESCE(s.seq_scan, 0) + COALESCE(s.idx_scan, 0) + COALESCE(s.n_tup_ins, 0) "
-            "+ COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0), "
-            "COALESCE(s.seq_scan, 0) + COALESCE(s.idx_scan, 0), "
-            "CASE WHEN c.relkind = 'p' THEN (SELECT SUM(pg_total_relation_size(p.relid)) "
-            "FROM pg_partition_tree(c.oid) p) ELSE pg_total_relation_size(c.oid) END, "
-            "CASE WHEN c.relkind = 'p' THEN (SELECT SUM(pg_indexes_size(p.relid)) "
-            "FROM pg_partition_tree(c.oid) p) ELSE pg_indexes_size(c.oid) END, "
+            "SELECT n.nspname, c.relname, c.relkind, "
+            "COALESCE(NULLIF(c.reltuples, -1)::bigint, NULLIF(SUM(s.n_live_tup), 0)), "
+            "SUM(COALESCE(s.seq_scan, 0) + COALESCE(s.idx_scan, 0) + COALESCE(s.n_tup_ins, 0) "
+            "+ COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0)), "
+            "SUM(COALESCE(s.seq_scan, 0) + COALESCE(s.idx_scan, 0)), "
+            "SUM(pg_total_relation_size(COALESCE(p.relid, c.oid))), "
+            "SUM(pg_indexes_size(COALESCE(p.relid, c.oid))), "
             f"{last_read} "
             "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
-            "WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname = ANY(:nsps)"
+            "LEFT JOIN pg_partition_tree(CASE WHEN c.relkind = 'p' THEN c.oid END) p ON p.isleaf "
+            "LEFT JOIN pg_stat_user_tables s ON s.relid = COALESCE(p.relid, c.oid) "
+            "WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname = ANY(:nsps) "
+            "GROUP BY n.nspname, c.relname, c.relkind, c.reltuples"
         ),
         {"nsps": nsps},
     )
     counts, activity, reads, sizes, read_times = {}, {}, {}, {}, {}
-    for nsp, rel, est, act, rd, total, idx, when in rows:
+    partitioned = set()
+    for nsp, rel, kind, est, act, rd, total, idx, when in rows:
         key = _key(nsp, rel, default_schema)
+        if kind == "p":
+            partitioned.add(key)
         counts[key] = None if est is None or est < 0 else int(est)
         activity[key] = int(act) if act is not None else None
         reads[key] = int(rd) if rd is not None else None
         sizes[key] = (_int(total), _int(idx))
         read_times[key] = _timestamp(when)
-    # Indexes backing a primary key, unique or exclusion constraint are left
-    # without a scan count: they enforce something, so "unused" doesn't apply.
-    last_scan = "s.last_idx_scan" if has_scan_times else "NULL"
+    # Attached indexes can't be dropped independently. Count their scans on the
+    # parent index, which has no row of its own in pg_stat_user_indexes.
+    last_scan = "MAX(s.last_idx_scan)" if has_scan_times else "NULL"
     rows = conn.execute(
         text(
-            "SELECT s.schemaname, s.relname, s.indexrelname, s.idx_scan, "
-            "EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = s.indexrelid "
-            f"AND k.contype IN ('p', 'u', 'x')), {last_scan} "
-            "FROM pg_stat_user_indexes s"
-        )
-    )
-    scans, scan_times = {}, {}
-    for nsp, rel, ixname, n, constraint, when in rows:
-        if n is not None and not constraint:
-            scans[(_key(nsp, rel, default_schema), ixname)] = int(n)
-            scan_times[(_key(nsp, rel, default_schema), ixname)] = _timestamp(when)
-    rows = conn.execute(
-        text(
-            "SELECT n.nspname, c.relname, ic.relname, "
-            "CASE WHEN ic.relkind = 'I' THEN (SELECT SUM(pg_relation_size(p.relid)) "
-            "FROM pg_partition_tree(ic.oid) p) ELSE pg_relation_size(ic.oid) END "
+            "SELECT n.nspname, c.relname, ic.relname, SUM(s.idx_scan), "
+            "ic.relispartition OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = ic.oid "
+            f"AND k.contype IN ('p', 'u', 'x')), {last_scan}, "
+            "SUM(pg_relation_size(COALESCE(p.relid, ic.oid))) "
             "FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid "
             "JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname = ANY(:nsps)"
+            "LEFT JOIN pg_partition_tree(CASE WHEN ic.relkind = 'I' THEN ic.oid END) p ON p.isleaf "
+            "LEFT JOIN pg_stat_user_indexes s ON s.indexrelid = COALESCE(p.relid, ic.oid) "
+            "WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname = ANY(:nsps) "
+            "GROUP BY n.nspname, c.relname, ic.relname, ic.oid, ic.relispartition"
         ),
         {"nsps": nsps},
     )
-    ix_sizes = {(_key(nsp, rel, default_schema), ixname): _int(size) for nsp, rel, ixname, size in rows}
+    scans, scan_times, ix_sizes = {}, {}, {}
+    for nsp, rel, ixname, n, protected, when, size in rows:
+        key = (_key(nsp, rel, default_schema), ixname)
+        ix_sizes[key] = _int(size)
+        if n is not None and not protected:
+            scans[key] = int(n)
+            scan_times[key] = _timestamp(when)
     age = conn.execute(
         text(
             "SELECT EXTRACT(EPOCH FROM now() - stats_reset) / 86400 "
@@ -628,6 +628,7 @@ def _postgres_stats(conn, schema: Schema, default_schema, text) -> None:
     ).scalar()
     schema.stats_days = round(float(age), 1) if age is not None else None
     for t in schema.tables:
+        t.partitioned = t.id in partitioned
         t.row_count = counts.get(t.id)
         t.activity = activity.get(t.id)
         t.reads = reads.get(t.id)
