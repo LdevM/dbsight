@@ -399,6 +399,10 @@ company allows (some assistants keep conversations for training unless you opt o
 | `hub-table` | 🔵 info | Table with 8+ relations. Its performance and locks affect everything. | — |
 | `empty-table` | 🔵 info | Connected table with no rows. | — |
 
+On PostgreSQL, `unread-table` counts reads across all partitions. `unused-index` adds up scans
+of attached indexes and reports only the parent index. The fix is a plain `DROP INDEX`, which locks the
+table while it runs: PostgreSQL doesn't support `DROP INDEX CONCURRENTLY` on partitioned indexes.
+
 Views are never checked by table rules (primary keys, foreign key indexes, unused indexes...): they
 have no keys of their own, and a materialized view's unique index may exist only to allow
 `REFRESH MATERIALIZED VIEW CONCURRENTLY`.
@@ -552,7 +556,7 @@ How the comparison works:
 
 ## Limitations
 
-- Triggers, functions and partitions aren't analyzed (yet). View dependencies aren't read on MariaDB,
+- Triggers, functions and partition bounds aren't analyzed (yet). View dependencies aren't read on MariaDB,
   MySQL before 8.0.13, SQL Server or Oracle: there, views show up without links (and dbsight prints a note).
 - Inferred relations are a heuristic based on naming (`<name>_id` / `<name>Id` → `<name>`, `<name>s`, `<name>es`, `<name>ies`).
   They can miss or (rarely) misfire; that's why they're shown separately.
@@ -627,6 +631,7 @@ Thanks to everyone who has contributed to dbsight:
 - [@flaviomartil](https://github.com/flaviomartil): when tables and indexes were last used, on PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16)); the `matview-without-unique-index` rule ([#15](https://github.com/LdevM/dbsight/pull/15)); runnable `no-primary-key` fixes ([#35](https://github.com/LdevM/dbsight/pull/35))
 - [@Beehtrix](https://github.com/Beehtrix): no `matview-without-unique-index` on views nobody reads ([#40](https://github.com/LdevM/dbsight/pull/40)); no `unused-index` on tiny tables ([#41](https://github.com/LdevM/dbsight/pull/41)); the `Dockerfile` ([#42](https://github.com/LdevM/dbsight/pull/42), [#43](https://github.com/LdevM/dbsight/pull/43))
 - [@jbowra](https://github.com/jbowra): `-x` also applies to JSON snapshots ([#48](https://github.com/LdevM/dbsight/pull/48))
+- [@qwq1231608](https://github.com/qwq1231608): usage of partitioned PostgreSQL tables and indexes ([#49](https://github.com/LdevM/dbsight/pull/49))
 
 ## License
 

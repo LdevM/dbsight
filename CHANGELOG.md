@@ -27,6 +27,10 @@ All notable changes to this project are documented here. The format follows
 
 - `-x` / `exclude` also applies to JSON snapshots in `html`, `report` and `export`, which still listed the excluded
   tables and views and reported findings on them. Thanks @jbowra (#48).
+- PostgreSQL partitioned tables: reads, writes and index scans are added up across the partitions, so a busy parent is no
+  longer reported as `unread-table`. `unused-index` reports the parent's index once, not the partitions' copies, which
+  can't be dropped on their own, and suggests a plain `DROP INDEX`: PostgreSQL has no `CONCURRENTLY` for partitioned
+  indexes. Thanks @qwq1231608 (#49, closes #11).
 
 ## [0.4.0] - 2026-12-13
 

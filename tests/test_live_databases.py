@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from dbsight.analysis import analyze
+from dbsight.analysis import Thresholds, analyze
 from dbsight.diff import diff
 from dbsight.introspect import introspect
 
@@ -212,6 +212,53 @@ def test_live_last_used_timestamps(dialect):
     else:
         assert ix.last_scan is None and products.last_read is None
     assert schema.notes == []
+
+
+def test_postgres_partition_usage():
+    url = TARGETS["postgresql"]
+    if not url:
+        pytest.skip("set DBSIGHT_TEST_POSTGRES_URL to run")
+    _run(url, [
+        "CREATE TABLE events (id int, kind text) PARTITION BY RANGE (id)",
+        "CREATE TABLE events_a PARTITION OF events FOR VALUES FROM (0) TO (100)",
+        "CREATE TABLE events_b PARTITION OF events FOR VALUES FROM (100) TO (200)",
+        "INSERT INTO events SELECT i, 'a' FROM generate_series(0, 199) i",
+        "ANALYZE events",
+        "SELECT count(*) FROM events",
+        "CREATE INDEX ix_events_kind ON events (kind)",
+        "CREATE INDEX ix_local ON events_a (id)",
+        "SELECT pg_stat_force_next_flush()",
+    ])
+    try:
+        schema = introspect(url)
+        events = schema.table("events")
+        parts = [schema.table("events_a"), schema.table("events_b")]
+        assert events.reads == sum(t.reads for t in parts) > 0
+        assert events.activity == sum(t.activity for t in parts)
+        assert events.last_read == max((t.last_read for t in parts if t.last_read), default=None)
+        report = analyze(schema, thresholds=Thresholds(min_stats_days=0))
+        assert not [f for f in report.findings if f.rule == "unread-table" and f.table == "events"]
+        unused = {f.subject: f.suggestion for f in report.findings
+                  if f.rule == "unused-index" and f.table in ("events", "events_a", "events_b")}
+        assert set(unused) == {"events.ix_events_kind", "events_a.ix_local"}
+        drop = unused["events.ix_events_kind"]  # no concurrent drop on a partitioned index
+        assert drop.endswith('DROP INDEX "ix_events_kind";')
+        assert 'DROP INDEX CONCURRENTLY "ix_local"' in unused["events_a.ix_local"]
+
+        _run(url, [
+            "SET enable_seqscan = off",
+            "SELECT id FROM events WHERE kind = 'missing'",
+            "SELECT pg_stat_force_next_flush()",
+        ])
+        [ix] = introspect(url).table("events").indexes
+        assert ix.scans == 2
+        if events.last_read:  # PostgreSQL 16+
+            assert ix.last_scan is not None
+        _run(url, [drop])  # valid SQL, and it takes the partitions' indexes with it
+        after = introspect(url)
+        assert not after.table("events").indexes and not after.table("events_b").indexes
+    finally:
+        _run(url, ["DROP TABLE events"])
 
 
 @pytest.mark.parametrize("dialect", list(TARGETS))

@@ -41,7 +41,7 @@ class Index:
     method: str | None = None  # access method when not the default (gin, gist, hash, brin...)
     include: list[str] = field(default_factory=list)  # covering (INCLUDE) columns
     # Index scans since the statistics were last reset (PostgreSQL only). None when
-    # unknown, and for indexes that back a constraint (they can't be dropped anyway).
+    # unknown, for constraint indexes and for indexes attached to a partitioned index.
     scans: int | None = None
     # Size on disk in bytes. None when unknown (no statistics or no permission to read them).
     size_bytes: int | None = None
@@ -74,6 +74,7 @@ class Table:
     # Size on disk in bytes: everything (data, indexes, TOAST) and the indexes alone.
     total_bytes: int | None = None
     index_bytes: int | None = None
+    partitioned: bool = False  # PostgreSQL: the parent of a partitioned table
 
     @property
     def id(self) -> str:
@@ -165,6 +166,7 @@ class Schema:
                     comment=t.get("comment"),
                     total_bytes=t.get("total_bytes"),
                     index_bytes=t.get("index_bytes"),
+                    partitioned=t.get("partitioned", False),
                 )
             )
         return cls(

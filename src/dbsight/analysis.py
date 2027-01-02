@@ -656,7 +656,8 @@ def rule_fk_without_index(ctx: Context) -> Iterable[Finding]:
                                  "here) and rare jobs such as month-end reports." + _frees(t, ix.name))
                 facts.append(f"replaces partial `{ix.name}`, never used" + _size(t, ix.name))
                 # Commented out: only creating the index is safe to run without checking first.
-                fix += ("\n-- then, after checking replicas and rare jobs, drop the unused partial index:\n-- "
+                fix += ("\n-- then, after checking replicas and rare jobs, drop the unused partial index"
+                        + _drop_lock_note(t) + ":\n-- "
                         + _drop_index_sql(ctx, t, ix.name, concurrently=True))
         yield Finding(
             "fk-without-index", "low" if small else "medium", t.id,
@@ -724,8 +725,13 @@ def rule_fk_type_mismatch(ctx: Context) -> Iterable[Finding]:
 def _drop_index_sql(ctx: Context, t: Table, name: str, concurrently: bool = False) -> str:
     if _is_mysql(ctx.dialect) or ctx.dialect == "mssql":
         return f"DROP INDEX {ctx.q(name)} ON {ctx.q(t.id)};"
-    how = "CONCURRENTLY " if concurrently and ctx.dialect == "postgresql" else ""
+    # PostgreSQL rejects CONCURRENTLY on the index of a partitioned table.
+    how = "CONCURRENTLY " if concurrently and ctx.dialect == "postgresql" and not t.partitioned else ""
     return f"DROP INDEX {how}{ctx.q(name if not t.schema else t.schema + '.' + name)};"
+
+
+def _drop_lock_note(t: Table) -> str:
+    return " (locks the table and its partitions while it runs)" if t.partitioned else ""
 
 
 def human_bytes(n: int) -> str:
@@ -863,7 +869,7 @@ def rule_unused_index(ctx: Context) -> Iterable[Finding]:
                 f"has to maintain it{rows}. Before dropping it, check read replicas (their "
                 "usage isn't counted here) and rare jobs such as month-end reports."
                 + _frees(t, ix.name),
-                "-- after checking replicas and rare jobs:\n"
+                "-- after checking replicas and rare jobs" + _drop_lock_note(t) + ":\n"
                 + _drop_index_sql(ctx, t, ix.name, concurrently=True),
                 [t.id],
                 subject=f"{t.id}.{ix.name}",
