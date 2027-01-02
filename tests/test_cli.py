@@ -11,7 +11,7 @@ from dbsight.render import to_html, to_mermaid
 def test_html_command(demo_db, tmp_path):
     out = tmp_path / "graph.html"
     assert main(["html", str(demo_db), "-o", str(out)]) == 0
-    html = out.read_text()
+    html = out.read_text(encoding="utf-8")
     assert html.startswith("<!DOCTYPE html>")
     assert "__DATA__" not in html and "__VENDOR__" not in html
     data = html.split('<script id="dbsight-data" type="application/json">')[1].split("</script>")[0]
@@ -92,5 +92,5 @@ def test_notes_reach_the_terminal_and_the_page(tmp_path, capsys):
     out = tmp_path / "graph.html"
     assert main(["html", str(snap), "-o", str(out)]) == 0
     assert "note: Index sizes were left out" in capsys.readouterr().err
-    data = out.read_text().split('<script id="dbsight-data" type="application/json">')[1].split("</script>")[0]
+    data = out.read_text(encoding="utf-8").split('<script id="dbsight-data" type="application/json">')[1].split("</script>")[0]
     assert json.loads(data)["meta"]["notes"] == ["Index sizes were left out"]
