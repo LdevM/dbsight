@@ -123,7 +123,7 @@ Options shared by `html`, `report`, `export` and `context` (`diff` takes all but
 | Option | Description |
 |---|---|
 | `-s, --schema NAME` | Schema(s) to read. Repeatable. Default: the connection's default schema (e.g. `public`). |
-| `-x, --exclude GLOB` | Skip tables and views by name, e.g. `-x 'django_*' -x 'tmp_*'`. Repeatable. |
+| `-x, --exclude GLOB` | Skip tables and views by name in live databases and JSON snapshots, e.g. `-x 'django_*' -x 'tmp_*'`. Repeatable. |
 | `--ignore RULE` | Don't report a rule, e.g. `--ignore hub-table`. Repeatable. |
 | `--no-stats` | Don't collect row counts, usage counters or sizes on disk. |
 | `--baseline FILE` | Findings accepted as known debt (written by `dbsight baseline`): listed as accepted, not counted. `--no-baseline` ignores the one named in the config. |
@@ -385,7 +385,7 @@ company allows (some assistants keep conversations for training unless you opt o
 |---|---|---|---|
 | `no-primary-key` | 🔴 high | Table without a primary key. Duplicates, unreliable updates, breaks logical replication and ORMs. | `ADD PRIMARY KEY` (a unique NOT NULL column set or a NOT NULL `id` when one fits, otherwise a new surrogate `id`) |
 | `orphan-table` | 🔴 high → 🟡 low | No foreign key in or out, and no view reads it. **High** if also empty (probably dead), **medium** if it has data or is empty but busy (on PostgreSQL dbsight reads `pg_stat_user_tables`, so a queue table isn't called dead), **low** if its columns suggest relations (see `inferred-relation`). | `DROP TABLE` (empty and unused ones), after checking |
-| `fk-without-index` | 🟠 medium (🟡 low under 1,000 rows) | FK columns not covered by an index: slow joins, full scans on every `DELETE` of the parent. Partial indexes only count when they just exclude `NULL`s. | `CREATE INDEX` |
+| `fk-without-index` | 🟠 medium (🟡 low under 1,000 rows) | FK columns not covered by an index: slow joins, full scans on every `DELETE` of the parent. Partial indexes only count when they just exclude `NULL`s; one that skips other rows (soft deletes) is named, and replaced by the fix if it was never used. | `CREATE INDEX` |
 | `inferred-relation` | 🟠 medium | `user_id` points at `users` by name, but there's no constraint. Orphaned rows accumulate silently. | `ADD CONSTRAINT ... FOREIGN KEY` |
 | `fk-type-mismatch` | 🟠 medium | Both sides of a relation have different types (`INTEGER` → `BIGINT`, `VARCHAR` → `BIGINT`). Implicit casts, index not used, overflows. | `ALTER COLUMN ... TYPE` |
 | `redundant-index` | 🟡 low | Index duplicated or a left prefix of another. Costs disk and slows writes for nothing. Partial, expression, `INCLUDE` and non-btree (GIN, GiST...) indexes are compared carefully, so they don't produce false alarms. Says how much space dropping it frees. | `DROP INDEX` |
@@ -398,6 +398,10 @@ company allows (some assistants keep conversations for training unless you opt o
 | `isolated-cluster` | 🔵 info | Group of tables connected to each other but not to the main model. | — |
 | `hub-table` | 🔵 info | Table with 8+ relations. Its performance and locks affect everything. | — |
 | `empty-table` | 🔵 info | Connected table with no rows. | — |
+
+On PostgreSQL, `unread-table` counts reads across all partitions. `unused-index` adds up scans
+of attached indexes and reports only the parent index. The fix is a plain `DROP INDEX`, which locks the
+table while it runs: PostgreSQL doesn't support `DROP INDEX CONCURRENTLY` on partitioned indexes.
 
 Views are never checked by table rules (primary keys, foreign key indexes, unused indexes...): they
 have no keys of their own, and a materialized view's unique index may exist only to allow
@@ -552,7 +556,7 @@ How the comparison works:
 
 ## Limitations
 
-- Triggers, functions and partitions aren't analyzed (yet). View dependencies aren't read on MariaDB,
+- Triggers, functions and partition bounds aren't analyzed (yet). View dependencies aren't read on MariaDB,
   MySQL before 8.0.13, SQL Server or Oracle: there, views show up without links (and dbsight prints a note).
 - Inferred relations are a heuristic based on naming (`<name>_id` / `<name>Id` → `<name>`, `<name>s`, `<name>es`, `<name>ies`).
   They can miss or (rarely) misfire; that's why they're shown separately.
@@ -579,9 +583,8 @@ Ideas where help is very welcome, see [CONTRIBUTING.md](https://github.com/LdevM
   `dbsight baseline` to accept the current findings as known debt, so `--fail-on` only counts new ones; stale
   entries are reported (`--fail-on-stale`, `dbsight baseline --prune`)
 - [ ] **Sharper rules** (from comparing dbsight with a raw-SQL audit of a production database): quieter
-  `fk-without-index` (parent size and activity, audit columns like `*_by`), one fix instead of two
-  contradictory ones when an unused partial index leads with the FK columns, a runnable `no-primary-key` fix, and a
-  milder `orphan-table` for isolated tables in active use
+  `fk-without-index` (parent size and activity, audit columns like `*_by`) and a milder `orphan-table`
+  for isolated tables in active use
 - [x] **Read-only enforced**: every transaction `READ ONLY` on PostgreSQL (connection poolers drop
   `default_transaction_read_only`), a `READ ONLY` session on MySQL/MariaDB, `PRAGMA query_only` on SQLite; dbsight
   stops if it can't confirm it
@@ -627,6 +630,8 @@ Thanks to everyone who has contributed to dbsight:
 
 - [@flaviomartil](https://github.com/flaviomartil): when tables and indexes were last used, on PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16)); the `matview-without-unique-index` rule ([#15](https://github.com/LdevM/dbsight/pull/15)); runnable `no-primary-key` fixes ([#35](https://github.com/LdevM/dbsight/pull/35))
 - [@Beehtrix](https://github.com/Beehtrix): no `matview-without-unique-index` on views nobody reads ([#40](https://github.com/LdevM/dbsight/pull/40)); no `unused-index` on tiny tables ([#41](https://github.com/LdevM/dbsight/pull/41)); the `Dockerfile` ([#42](https://github.com/LdevM/dbsight/pull/42), [#43](https://github.com/LdevM/dbsight/pull/43))
+- [@jbowra](https://github.com/jbowra): `-x` also applies to JSON snapshots ([#48](https://github.com/LdevM/dbsight/pull/48))
+- [@qwq1231608](https://github.com/qwq1231608): usage of partitioned PostgreSQL tables and indexes ([#49](https://github.com/LdevM/dbsight/pull/49))
 
 ## License
 

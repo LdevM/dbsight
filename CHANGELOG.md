@@ -19,6 +19,18 @@ All notable changes to this project are documented here. The format follows
   limit is the new `tiny-table-rows` threshold. Tables without a row count and indexes of 1 MB or more (bloat) are
   still reported (#26).
   Thanks @Beehtrix (#41).
+- `fk-without-index` names the partial index that starts with the foreign key's columns and says why it can't serve
+  the constraint check. When that index was never used, the fix creates the full index and suggests dropping the
+  partial one (commented out), instead of a separate `unused-index` finding that seemed to say the opposite (#25).
+
+### Fixed
+
+- `-x` / `exclude` also applies to JSON snapshots in `html`, `report` and `export`, which still listed the excluded
+  tables and views and reported findings on them. Thanks @jbowra (#48).
+- PostgreSQL partitioned tables: reads, writes and index scans are added up across the partitions, so a busy parent is no
+  longer reported as `unread-table`. `unused-index` reports the parent's index once, not the partitions' copies, which
+  can't be dropped on their own, and suggests a plain `DROP INDEX`: PostgreSQL has no `CONCURRENTLY` for partitioned
+  indexes. Thanks @qwq1231608 (#49, closes #11).
 
 ## [0.4.0] - 2026-12-13
 
