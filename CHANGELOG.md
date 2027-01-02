@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
 ### Added
 
 - `Dockerfile` with the PostgreSQL and MySQL drivers, to run dbsight without a local Python (#12).
