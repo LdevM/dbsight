@@ -241,7 +241,8 @@ def test_postgres_partition_usage():
         unused = {f.subject: f.suggestion for f in report.findings
                   if f.rule == "unused-index" and f.table in ("events", "events_a", "events_b")}
         assert set(unused) == {"events.ix_events_kind", "events_a.ix_local"}
-        assert unused["events.ix_events_kind"] is None  # no concurrent drop on a partitioned index
+        drop = unused["events.ix_events_kind"]  # no concurrent drop on a partitioned index
+        assert drop.endswith('DROP INDEX "ix_events_kind";')
         assert 'DROP INDEX CONCURRENTLY "ix_local"' in unused["events_a.ix_local"]
 
         _run(url, [
@@ -253,6 +254,9 @@ def test_postgres_partition_usage():
         assert ix.scans == 2
         if events.last_read:  # PostgreSQL 16+
             assert ix.last_scan is not None
+        _run(url, [drop])  # valid SQL, and it takes the partitions' indexes with it
+        after = introspect(url)
+        assert not after.table("events").indexes and not after.table("events_b").indexes
     finally:
         _run(url, ["DROP TABLE events"])
 

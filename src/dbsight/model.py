@@ -74,7 +74,7 @@ class Table:
     # Size on disk in bytes: everything (data, indexes, TOAST) and the indexes alone.
     total_bytes: int | None = None
     index_bytes: int | None = None
-    partitioned: bool = False  # PostgreSQL: DROP INDEX CONCURRENTLY is not supported
+    partitioned: bool = False  # PostgreSQL: the parent of a partitioned table
 
     @property
     def id(self) -> str:

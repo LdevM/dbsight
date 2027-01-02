@@ -408,8 +408,8 @@ O texto gerado é em inglês, porque é lido pelo assistente, não por pessoas.
 | `empty-table` | 🔵 info | Tabela conectada mas sem nenhuma linha. | — |
 
 No PostgreSQL, `unread-table` conta as leituras de todas as partições. A regra `unused-index` soma
-as varreduras dos índices vinculados e só aponta o índice pai. Ela omite a sugestão de SQL porque
-o PostgreSQL não permite `DROP INDEX CONCURRENTLY` em índices particionados.
+as varreduras dos índices vinculados e só aponta o índice pai. A correção é um `DROP INDEX` simples, que bloqueia
+a tabela enquanto roda: o PostgreSQL não permite `DROP INDEX CONCURRENTLY` em índices particionados.
 
 As regras de tabela (chave primária, índice de FK, índice sem uso...) nunca se aplicam a views: elas não
 têm chaves próprias, e o índice único de uma materialized view pode existir só para permitir
@@ -643,6 +643,7 @@ Obrigado a todos que já contribuíram com o dbsight:
 - [@flaviomartil](https://github.com/flaviomartil): quando tabelas e índices foram usados pela última vez, no PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16)); a regra `matview-without-unique-index` ([#15](https://github.com/LdevM/dbsight/pull/15)); correções executáveis no `no-primary-key` ([#35](https://github.com/LdevM/dbsight/pull/35))
 - [@Beehtrix](https://github.com/Beehtrix): sem `matview-without-unique-index` em views que ninguém lê ([#40](https://github.com/LdevM/dbsight/pull/40)); sem `unused-index` em tabelas minúsculas ([#41](https://github.com/LdevM/dbsight/pull/41)); o `Dockerfile` ([#42](https://github.com/LdevM/dbsight/pull/42), [#43](https://github.com/LdevM/dbsight/pull/43))
 - [@jbowra](https://github.com/jbowra): `-x` também vale para snapshots JSON ([#48](https://github.com/LdevM/dbsight/pull/48))
+- [@qwq1231608](https://github.com/qwq1231608): uso de tabelas e índices particionados no PostgreSQL ([#49](https://github.com/LdevM/dbsight/pull/49))
 
 ## Licença
 

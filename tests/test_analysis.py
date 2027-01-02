@@ -352,6 +352,22 @@ def test_unused_index_is_reported_with_concurrent_drop():
     assert f.suggestion.endswith('DROP INDEX CONCURRENTLY "ix_orders_status";')
 
 
+def test_no_concurrent_drop_on_a_partitioned_table():
+    # PostgreSQL: "cannot drop partitioned index concurrently" (#11)
+    t = _used(tbl("events", cols=("id", "kind"), rows=50_000,
+                  indexes=[Index("ix_events_kind", ["kind"], scans=0)]), reads=900)
+    t.partitioned = True
+    [f] = _findings(Schema(tables=[t], dialect="postgresql", stats_days=40), "unused-index")
+    assert f.suggestion.endswith('DROP INDEX "ix_events_kind";') and "locks the table" in f.suggestion
+
+    # same for the unused partial index that fk-without-index replaces (#25)
+    t = _used(tbl("events", cols=("id", "user_id"), rows=50_000, fks=[ForeignKey(None, ["user_id"], "users", ["id"])],
+                  indexes=[Index("ix_live", ["user_id"], where="deleted_at IS NULL", scans=0)]), reads=900)
+    t.partitioned = True
+    [f] = _findings(Schema(tables=[tbl("users"), t], dialect="postgresql", stats_days=40), "fk-without-index")
+    assert f.suggestion.endswith('-- DROP INDEX "ix_live";') and "locks the table" in f.suggestion
+
+
 def test_unused_index_skips_what_it_cannot_judge():
     def found(ix, reads=900, days=40):
         t = _used(tbl("orders", cols=("id", "status"), indexes=[ix]), reads=reads)
