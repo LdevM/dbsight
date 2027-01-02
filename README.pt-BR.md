@@ -638,6 +638,7 @@ Obrigado a todos que já contribuíram com o dbsight:
 
 - [@flaviomartil](https://github.com/flaviomartil): quando tabelas e índices foram usados pela última vez, no PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16)); a regra `matview-without-unique-index` ([#15](https://github.com/LdevM/dbsight/pull/15)); correções executáveis no `no-primary-key` ([#35](https://github.com/LdevM/dbsight/pull/35))
 - [@Beehtrix](https://github.com/Beehtrix): sem `matview-without-unique-index` em views que ninguém lê ([#40](https://github.com/LdevM/dbsight/pull/40)); sem `unused-index` em tabelas minúsculas ([#41](https://github.com/LdevM/dbsight/pull/41)); o `Dockerfile` ([#42](https://github.com/LdevM/dbsight/pull/42), [#43](https://github.com/LdevM/dbsight/pull/43))
+- [@jbowra](https://github.com/jbowra): `-x` também vale para snapshots JSON ([#48](https://github.com/LdevM/dbsight/pull/48))
 
 ## Licença
 
