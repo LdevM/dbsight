@@ -538,3 +538,58 @@ def test_unused_index_reports_a_bloated_index_on_a_tiny_table():
     assert found(1024 * 1024)
     assert not found(16 * 1024)
     assert not found(None)  # size unknown: nothing shows it is bloated
+
+
+SOFT_DELETE = "(parent_id IS NOT NULL) AND (deleted_at IS NULL)"
+
+
+def _soft_delete_schema(scans, days=40, rows=50_000, **index):
+    ix = Index("notes_parent_idx", ["parent_id", "created_at"], scans=scans, **{"where": SOFT_DELETE, **index})
+    notes = _used(tbl("notes", cols=("id", "parent_id", "created_at", "deleted_at"), rows=rows, indexes=[ix],
+                      fks=[ForeignKey(None, ["parent_id"], "parents", ["id"])]), reads=900)
+    return Schema(tables=[tbl("parents"), notes], dialect="postgresql", stats_days=days)
+
+
+def _index_findings(schema):
+    return [f for f in analyze(schema).findings if f.rule in ("fk-without-index", "unused-index")]
+
+
+def test_unused_partial_index_on_fk_columns_gives_one_fix():
+    [f] = _index_findings(_soft_delete_schema(scans=0, size_bytes=9 * 1024 * 1024))
+    assert (f.rule, f.severity, f.subject) == ("fk-without-index", "medium", "notes(parent_id)")
+    assert "only a partial index" in f.title and SOFT_DELETE in f.detail
+    assert "40 days" in f.detail and "replicas" in f.detail and "9 MB" in f.detail
+    assert f.suggestion.splitlines() == [
+        'CREATE INDEX "ix_notes_parent_id" ON "notes" ("parent_id");',
+        "-- then, after checking replicas and rare jobs, drop the unused partial index:",
+        '-- DROP INDEX CONCURRENTLY "notes_parent_idx";',
+    ]
+
+
+def test_partial_index_on_fk_columns_is_kept_unless_known_to_be_unused():
+    for schema in (_soft_delete_schema(scans=50), _soft_delete_schema(scans=None),
+                   _soft_delete_schema(scans=0, days=2), _soft_delete_schema(scans=0, unique=True)):
+        [f] = _index_findings(schema)
+        assert f.rule == "fk-without-index" and "`notes_parent_idx` starts with these columns" in f.detail
+        assert "DROP" not in f.suggestion and "no scans" not in f.detail
+
+
+def test_unused_index_stays_when_fk_without_index_does_not_mention_it():
+    # another index covers the FK
+    covered = _soft_delete_schema(scans=0)
+    covered.tables[1].indexes.append(Index("full", ["parent_id"], scans=9))
+    assert [f.rule for f in _index_findings(covered)] == ["unused-index"]
+    # partial, but doesn't start with the FK columns
+    other = _soft_delete_schema(scans=0)
+    other.tables[1].indexes[0].columns = ["created_at", "parent_id"]
+    assert sorted(f.rule for f in _index_findings(other)) == ["fk-without-index", "unused-index"]
+
+
+def test_replacing_a_partial_index_is_still_offered_as_a_first_step():
+    from dbsight.present import top_actions
+
+    schema = _soft_delete_schema(scans=0)
+    schema.tables.append(tbl("audit_log", pk=(), rows=10))
+    report = analyze(schema)
+    assert len(report.findings) > 2  # "start here" only shows up when it is shorter than the report
+    assert "fk-without-index" in [f.rule for f in top_actions(report, report.findings, 2)]
