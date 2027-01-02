@@ -4,7 +4,7 @@ import pytest
 
 from dbsight.analysis import analyze
 from dbsight.cli import main
-from dbsight.model import Column, Schema, Table
+from dbsight.model import Column, Schema, Table, View
 from dbsight.render import to_html, to_mermaid
 
 
@@ -48,6 +48,23 @@ def test_export_and_snapshot_roundtrip(demo_db, tmp_path, capsys):
 def test_exclude(demo_db, capsys):
     main(["report", str(demo_db), "-f", "json", "-x", "legacy_*", "-x", "import_tmp"])
     assert json.loads(capsys.readouterr().out)["summary"]["tables"] == 24
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("command,fmt", [("report", "json"), ("export", "schema")])
+def test_exclude_filters_snapshot_tables_and_views(tmp_path, capsys, wrapped, command, fmt):
+    schema = Schema(
+        tables=[Table(name="keep"), Table(name="tmp_table")],
+        views=[View(name="keep_view"), View(name="tmp_view")],
+        views_included=True,
+    ).to_dict()
+    snap = tmp_path / "snapshot.json"
+    snap.write_text(json.dumps({"format": "dbsight-report", "schema": schema} if wrapped else schema))
+    assert main([command, str(snap), "-f", fmt, "-x", "tmp_*"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    selected = result["schema"] if command == "report" else result
+    assert [table["name"] for table in selected["tables"]] == ["keep"]
+    assert [view["name"] for view in selected["views"]] == ["keep_view"]
 
 
 def test_missing_source():

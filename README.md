@@ -123,7 +123,7 @@ Options shared by `html`, `report`, `export` and `context` (`diff` takes all but
 | Option | Description |
 |---|---|
 | `-s, --schema NAME` | Schema(s) to read. Repeatable. Default: the connection's default schema (e.g. `public`). |
-| `-x, --exclude GLOB` | Skip tables and views by name, e.g. `-x 'django_*' -x 'tmp_*'`. Repeatable. |
+| `-x, --exclude GLOB` | Skip tables and views by name in live databases and JSON snapshots, e.g. `-x 'django_*' -x 'tmp_*'`. Repeatable. |
 | `--ignore RULE` | Don't report a rule, e.g. `--ignore hub-table`. Repeatable. |
 | `--no-stats` | Don't collect row counts, usage counters or sizes on disk. |
 | `--baseline FILE` | Findings accepted as known debt (written by `dbsight baseline`): listed as accepted, not counted. `--no-baseline` ignores the one named in the config. |
@@ -626,6 +626,7 @@ Thanks to everyone who has contributed to dbsight:
 
 - [@flaviomartil](https://github.com/flaviomartil): when tables and indexes were last used, on PostgreSQL 16+ ([#16](https://github.com/LdevM/dbsight/pull/16)); the `matview-without-unique-index` rule ([#15](https://github.com/LdevM/dbsight/pull/15)); runnable `no-primary-key` fixes ([#35](https://github.com/LdevM/dbsight/pull/35))
 - [@Beehtrix](https://github.com/Beehtrix): no `matview-without-unique-index` on views nobody reads ([#40](https://github.com/LdevM/dbsight/pull/40)); no `unused-index` on tiny tables ([#41](https://github.com/LdevM/dbsight/pull/41)); the `Dockerfile` ([#42](https://github.com/LdevM/dbsight/pull/42), [#43](https://github.com/LdevM/dbsight/pull/43))
+- [@jbowra](https://github.com/jbowra): `-x` also applies to JSON snapshots ([#48](https://github.com/LdevM/dbsight/pull/48))
 
 ## License
 
