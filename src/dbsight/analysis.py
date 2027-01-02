@@ -614,8 +614,18 @@ def _covered(cols: list[str], t: Table, without: Index | None = None) -> bool:
         if ix is not without and ix.is_plain_btree
         and (ix.where is None or _only_excludes_nulls(ix.where, cols))
     ]
-    n = len(cols)
-    return any(len(c) >= n and sorted(c[:n]) == sorted(cols) for c in candidates if c)
+    return any(_leads(cols, c) for c in candidates)
+
+
+def _leads(cols: list[str], index_cols: list[str]) -> bool:
+    """True when ``cols``, in any order, are the first columns of the index."""
+    return len(index_cols) >= len(cols) > 0 and sorted(index_cols[:len(cols)]) == sorted(cols)
+
+
+def _partial_fk_indexes(cols: list[str], t: Table) -> list[Index]:
+    """B-tree indexes that start with these uncovered FK columns but skip some rows,
+    e.g. ``WHERE deleted_at IS NULL``: they look like the FK's index and aren't."""
+    return [ix for ix in t.indexes if ix.name and ix.where is not None and ix.is_plain_btree and _leads(cols, ix.columns)]
 
 
 # Below this many rows a missing FK index costs little today: report it as "low".
@@ -629,19 +639,40 @@ def rule_fk_without_index(ctx: Context) -> Iterable[Finding]:
         small = t.row_count is not None and t.row_count < ctx.thresholds.small_table_rows
         size_note = (f" `{t.id}` has only ~{t.row_count:,} rows today, so this is cheap to ignore "
                      "until it grows." if small else "")
+        fix = f"CREATE INDEX {ctx.q(ix_name)} ON {ctx.q(t.id)} ({cols});"
+        facts = [f"references `{e.target}`", _rows(t)]
+        partial_note = ""
+        partial = _partial_fk_indexes(e.columns, t)
+        if partial:
+            unused = _unused_indexes(ctx, t)
+            for ix in partial:
+                partial_note += (f" `{ix.name}` starts with these columns but is partial (`WHERE {ix.where}`): it skips "
+                                 "rows, so it can't serve the constraint check.")
+                if ix not in unused:
+                    facts.append(f"`{ix.name}` is partial")
+                    continue
+                partial_note += (f" The database recorded no scans of it {_stats_window(ctx)}, so the new index can "
+                                 "replace it. Before dropping it, check read replicas (their usage isn't counted "
+                                 "here) and rare jobs such as month-end reports." + _frees(t, ix.name))
+                facts.append(f"replaces partial `{ix.name}`, never used" + _size(t, ix.name))
+                # Commented out: only creating the index is safe to run without checking first.
+                fix += ("\n-- then, after checking replicas and rare jobs, drop the unused partial index:\n-- "
+                        + _drop_index_sql(ctx, t, ix.name, concurrently=True))
         yield Finding(
             "fk-without-index", "low" if small else "medium", t.id,
-            f"Foreign key `{t.id}({', '.join(e.columns)})` has no index",
+            f"Foreign key `{t.id}({', '.join(e.columns)})` has "
+            + ("only a partial index" if partial else "no index"),
             (f"Joins from `{e.target}` to `{t.id}` and every DELETE/UPDATE on `{e.target}` "
              f"must scan `{t.id}` to check the constraint."
              if e.target != t.id else
              f"Walking this self-reference (parents/children) and every DELETE/UPDATE on "
              f"`{t.id}` must scan the whole table to check the constraint.")
-            + " An index on the FK column(s) usually fixes slow joins and lock contention." + size_note,
-            f"CREATE INDEX {ctx.q(ix_name)} ON {ctx.q(t.id)} ({cols});",
+            + " An index on the FK column(s) usually fixes slow joins and lock contention."
+            + partial_note + size_note,
+            fix,
             [t.id, e.target],
             subject=f"{t.id}({', '.join(e.columns)})",
-            facts=", ".join(filter(None, [f"references `{e.target}`", _rows(t)])),
+            facts=", ".join(filter(None, facts)),
         )
 
 
@@ -794,28 +825,35 @@ def _stats_window(ctx: Context) -> str | None:
 _BLOATED_INDEX_BYTES = 1024 * 1024
 
 
+def _unused_indexes(ctx: Context, t: Table) -> list[Index]:
+    """Indexes of ``t`` that were never scanned and that nothing else explains or needs."""
+    if _stats_window(ctx) is None or not t.reads:
+        return []
+    # Too few rows for the planner to ever pick an index: "never used" says nothing.
+    tiny = t.row_count is not None and t.row_count < ctx.thresholds.tiny_table_rows
+    redundant = {name for name, *_ in _redundant_indexes(t)}
+    return [
+        ix for ix in t.indexes
+        if ix.scans == 0 and not ix.unique and ix.name and ix.name not in redundant
+        and not (tiny and (ix.size_bytes or 0) < _BLOATED_INDEX_BYTES)
+        # dropping it would trade this finding for fk-without-index
+        and not any(_covered(fk.columns, t) and not _covered(fk.columns, t, without=ix) for fk in t.foreign_keys)
+    ]
+
+
 def rule_unused_index(ctx: Context) -> Iterable[Finding]:
     """Indexes the database never scanned (PostgreSQL ``pg_stat_user_indexes``).
     Indexes that back a constraint carry no scan count, so they never show up here;
-    neither do indexes a foreign key depends on, redundant ones (already reported)
-    and indexes on tables nobody reads (see unread-table)."""
+    neither do indexes a foreign key depends on, redundant ones (already reported),
+    partial ones that fk-without-index suggests replacing and indexes on tables nobody
+    reads (see unread-table)."""
     window = _stats_window(ctx)
-    if window is None:
-        return
     for t in ctx.schema.tables:
-        if not t.reads:
-            continue
-        # Too few rows for the planner to ever pick an index: "never used" says nothing.
-        tiny = t.row_count is not None and t.row_count < ctx.thresholds.tiny_table_rows
-        redundant = {name for name, *_ in _redundant_indexes(t)}
-        for ix in t.indexes:
-            if ix.scans != 0 or ix.unique or not ix.name or ix.name in redundant:
+        replaced = [ix for e in ctx.declared if e.source == t.id and not _covered(e.columns, t)
+                    for ix in _partial_fk_indexes(e.columns, t)]
+        for ix in _unused_indexes(ctx, t):
+            if ix in replaced:
                 continue
-            if tiny and (ix.size_bytes or 0) < _BLOATED_INDEX_BYTES:
-                continue
-            if any(_covered(fk.columns, t) and not _covered(fk.columns, t, without=ix)
-                   for fk in t.foreign_keys):
-                continue  # dropping it would trade this finding for fk-without-index
             rows = f" on ~{t.row_count:,} rows" if t.row_count else ""
             yield Finding(
                 "unused-index", "low", t.id,
@@ -1120,7 +1158,8 @@ _DESTRUCTIVE = re.compile(r"\bDROP\s+(TABLE|INDEX|MATERIALIZED\s+VIEW)\b", re.IG
 
 def is_destructive(f: Finding) -> bool:
     """True when the suggested fix drops something: never offered as a first step."""
-    return bool(f.suggestion and _DESTRUCTIVE.search(f.suggestion))
+    sql = re.sub(r"^\s*--.*$", "", f.suggestion or "", flags=re.MULTILINE)  # a commented DROP doesn't run
+    return bool(_DESTRUCTIVE.search(sql))
 
 
 def rule_docs(findings: Iterable[Finding]) -> dict[str, dict]:

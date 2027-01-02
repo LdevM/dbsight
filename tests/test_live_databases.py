@@ -448,3 +448,46 @@ def test_live_read_only(dialect):
     engine.dispose()
     schema = introspect(url)
     assert schema.table("ro_probe") is None and schema.table("audit_log") is not None
+
+
+def test_live_partial_index_on_fk():
+    """A soft-delete index on the FK columns, never used: one finding, not two (#25)."""
+    url = TARGETS["postgresql"]
+    if not url:
+        pytest.skip("set DBSIGHT_TEST_POSTGRES_URL to run")
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(url)
+    drop = "DROP TABLE IF EXISTS partial_notes, partial_parents"
+    with engine.begin() as conn:
+        conn.execute(text(drop))
+        conn.execute(text("CREATE TABLE partial_parents (id bigint PRIMARY KEY)"))
+        conn.execute(text("CREATE TABLE partial_notes (id bigint PRIMARY KEY, parent_id bigint REFERENCES "
+                          "partial_parents (id), created_at timestamptz, deleted_at timestamptz)"))
+        conn.execute(text("CREATE INDEX partial_notes_idx ON partial_notes (parent_id, created_at) "
+                          "WHERE parent_id IS NOT NULL AND deleted_at IS NULL"))
+        conn.execute(text("INSERT INTO partial_notes (id) SELECT generate_series(1, 2000)"))
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.execute(text("ANALYZE partial_notes"))
+    try:
+        schema = introspect(url)
+        schema.stats_days = 30  # a fresh server: pretend the counters are old enough
+        # the counters reach pg_stat_* with a delay
+        t = schema.table("partial_notes")
+        [ix] = t.indexes
+        assert ix.scans == 0 and "deleted_at IS NULL" in ix.where
+        t.reads = t.reads or 1
+        [f] = [f for f in analyze(schema).findings
+               if f.table == "partial_notes" and f.rule in ("fk-without-index", "unused-index")]
+        assert f.rule == "fk-without-index" and "partial_notes_idx" in f.suggestion
+        with engine.begin() as conn:  # the whole suggestion, DROP included, is valid SQL
+            for stmt in f.suggestion.replace("-- DROP INDEX CONCURRENTLY", "DROP INDEX").split(";"):
+                if stmt.strip():
+                    conn.execute(text(stmt))
+        after = introspect(url)
+        assert [ix.name for ix in after.table("partial_notes").indexes] == ["ix_partial_notes_parent_id"]
+        assert not [f for f in analyze(after).findings if f.table == "partial_notes" and f.rule == "fk-without-index"]
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(drop))
+        engine.dispose()
